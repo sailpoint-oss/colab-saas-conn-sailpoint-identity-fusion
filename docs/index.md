@@ -1,7 +1,7 @@
 # Identity Fusion NG
 
 !!! warning "Disclaimer"
-    Identity Fusion NG is the newest Identity Fusion version and supersedes any Identity Fusion v1.x previous release. Version 1.x is now **deprecated**. For those needing to upgrade an existing deployment, please refer to the [migration guide](./use-guides/deployment/migrating-from-identity-fusion-v1.md).
+    Identity Fusion NG is the newest Identity Fusion version and supersedes any Identity Fusion v1.x previous release. Version 1.x is now **deprecated**. For upgrades from v1.x, see [Migrating from Identity Fusion v1](./use-guides/deployment/migrating-from-identity-fusion-v1.md). For new Fusion in a tenant that already has live identities, see [Production rollout with existing identities](./use-guides/deployment/existing-identities-production-rollout.md).
 
 ![Identity Fusion NG Framework](./assets/images/Identity_Fusion_NG_Framework.png)
 

@@ -58,6 +58,7 @@ nav:
                 - Testing and validation: use-guides/validation-and-troubleshooting/testing-and-validation.md
                 - Troubleshooting: use-guides/validation-and-troubleshooting/troubleshooting.md
           - Deployment:
+                - Production rollout with existing identities: use-guides/deployment/existing-identities-production-rollout.md
                 - Migrating from Identity Fusion v1: use-guides/deployment/migrating-from-identity-fusion-v1.md
                 - Two-stage historical record reconciliation: use-guides/deployment/two-stage-historical-record-reconciliation.md
     - Configuration:

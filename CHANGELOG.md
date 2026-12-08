@@ -6,6 +6,15 @@ All notable changes to **Identity Fusion NG** — the ISC connector for Map → 
 
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Dates use ISO 8601.
 
+## 2026-12-08 · v2.2.0
+
+### 📚 Documentation
+
+- **Production rollout with existing identities** — New deployment guide at `docs/use-guides/deployment/existing-identities-production-rollout.md` (managed-source-first rollout, identity scope off by default, Track 1 Fusion accounts before Track 2 profile cutover, shadow Fusion profile with **per-identity refresh** pilots). Navigation links from getting started, home, and configuration guides.
+- **Migrating from Identity Fusion v1** — Updated `docs/use-guides/deployment/migrating-from-identity-fusion-v1.md` to align profile cutover with the brownfield guide (attribute parity gate, per-identity refresh instead of organization-wide identity refresh until pilots pass). Shared profile-cutover section cross-linked between both guides.
+
+---
+
 ## 2026-11-23 · v2.2.0
 
 ### 🔧 Improvements

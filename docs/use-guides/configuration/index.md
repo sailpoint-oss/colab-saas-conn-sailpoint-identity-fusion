@@ -20,6 +20,7 @@ Topic guides for Identity Fusion NG connector settings. Each guide covers **one 
 | **Pick algorithms and tune scores** | [Tuning matching algorithms](tuning-matching-algorithms.md) | [Match tuning cookbooks](match-tuning-cookbooks.md) |
 | **Follow a worked deployment example** | [Match tuning cookbooks](match-tuning-cookbooks.md) | [Analyze changes with dry-run](../operation/analyze-with-dry-run.md) |
 | **Reconcile joiners against a historical record archive (two Fusion sources)** | [Two-stage historical record reconciliation](../deployment/two-stage-historical-record-reconciliation.md) | [Records customizer](records-customizer.md) · [Match tuning cookbooks — Cookbook 4](match-tuning-cookbooks.md#cookbook-4-two-stage-historical-record-reconciliation) |
+| **Roll out Fusion when identities already exist** | [Production rollout with existing identities](../deployment/existing-identities-production-rollout.md) | [Managing correlation](managing-correlation.md) · [Migrating from Identity Fusion v1](../deployment/migrating-from-identity-fusion-v1.md) |
 
 ---
 
