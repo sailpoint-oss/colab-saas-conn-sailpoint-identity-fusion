@@ -231,7 +231,7 @@ Assignment-mode Orphan sources, Authoritative sources, and Records sources SHALL
 
 ### Requirement: Managed source account attribute pruning at Bulk ingest
 
-The source service SHALL prune each managed source account's `attributes` to the **referenced attribute set** during Bulk ingest, before work-queue registration. Pruning is enforced (no configuration surface disables it), runs after all fetch filters and the machine-account discard, and applies to managed source accounts only — never raw Fusion accounts. The work queue, claimed account retention, and source snapshot materialization SHALL carry only the pruned body.
+The source service SHALL prune each managed source account's `attributes` to the **referenced attribute set** during Bulk ingest, before work-queue registration. Pruning is enforced (no configuration surface disables it), runs after all fetch filters and the machine-account discard, and applies to managed source accounts only — never raw Fusion accounts. Even when every attribute key on a fetched account belongs to the referenced attribute set, pruning SHALL rebuild the `attributes` bag through the shared hidden-class shape factory and intern short string values so raw HTTP response objects are released immediately. Bulk ingest envelope slimming for non-internal managed sources SHALL omit `identityId` and `identity` when `account.uncorrelated === true` and SHALL omit `modified` when the source's type is `Record`. The work queue, claimed account retention, and source snapshot materialization SHALL carry only the pruned and slimmed body.
 
 #### Scenario: Referenced attribute set initialized per pipeline
 
@@ -251,6 +251,20 @@ The source service SHALL prune each managed source account's `attributes` to the
 - **WHEN** the account is ingested during Fetch
 - **THEN** the work queue SHALL hold only the 8 referenced attributes plus system fields
 - **AND** claimed account retention and source snapshot materialization for that account SHALL expose only the pruned attributes
+
+#### Scenario: Attribute bag is rebuilt and interned even when all keys are referenced
+
+- **GIVEN** a managed source account whose `attributes` keys are all present in the referenced attribute set
+- **WHEN** `pruneManagedAccountAttributes` processes the account
+- **THEN** `account.attributes` SHALL be replaced with a new object built from the shared shape factory with interned short string values
+- **AND** `account.attributes` SHALL NOT retain the original raw `attributes` object reference
+
+#### Scenario: Bulk ingest omits shadow identity fields on uncorrelated accounts and modified on Record sources
+
+- **GIVEN** an API-fetched managed source account with `uncorrelated: true`, `identityId: "shadow-id"`, `identity: { name: "Shadow" }`, and `modified: "2026-01-01T00:00:00.000Z"`
+- **WHEN** the account is registered during Bulk ingest with the referenced attribute set active
+- **THEN** the stored work-queue account SHALL omit `identityId` and `identity`
+- **AND** when the source is configured with `SourceType.Record`, the stored work-queue account SHALL also omit `modified`
 
 #### Scenario: Unmapped schema-named attribute kept
 
@@ -299,22 +313,36 @@ The source service SHALL prune each managed source account's `attributes` to the
 
 ### Requirement: Source service SHALL resolve configured Internal Record sources from the customizer package
 
-When the customizer package contains an Internal Record configuration, SourceService SHALL resolve each entry as an Internal Record source with Record type and internal provenance. The source name, Include record accounts in Match flag, and Accounts JMESPath filter SHALL come from that entry. SourceService SHALL NOT require an Identity Security Cloud managed source or source ID for that entry, and SHALL NOT read an internal-record file from Source Settings. It SHALL keep Identity Security Cloud discovery and fetch behavior unchanged for configured sources that do not share an Internal Record source name.
-
-#### Scenario: Named packaged dump becomes an Internal Record source
-- **REMOVED** — superseded by **Packaged configuration becomes an Internal Record source**. Discovery reads the saved configuration, not a Source Settings file field.
-
-#### Scenario: Configured internal file is absent
-- **REMOVED** — superseded by **Packaged file is absent from the manifest**. Setup names the file missing from the packaged manifest.
+SourceService SHALL resolve an Internal Record source from the customizer package ONLY when Source Settings contains an enabled source with `sourceType` set to `record` and `internal` toggled on whose `name` matches an entry in the packaged Internal Record configuration. SourceService SHALL NOT look up that source in Identity Security Cloud and SHALL NOT require an Identity Security Cloud source ID for it. Packaged Internal Record configuration entries without a matching enabled `Record` source with `internal` toggled on SHALL be ignored and SHALL NOT be accounted for. When an enabled `Record` source with `internal` toggled on has no customizer package directory, no matching `sourceName` in the packaged Internal Record configuration, or no matching file in the packaged manifest, setup SHALL fail before Fetch and name that source or file. Configured sources with `internal` off or omitted SHALL keep Identity Security Cloud discovery and fetch behavior unchanged.
 
 #### Scenario: Packaged configuration becomes an Internal Record source
-- **GIVEN** the attached customizer contains a saved entry for `Sample Records.csv` named `Sample Records`
+
+- **GIVEN** Source Settings contains an enabled source named `Sample Records` with `sourceType` `record` and `internal` `true`
+- **AND** the attached customizer contains a saved entry for `Sample Records.csv` named `Sample Records` in its Internal Record configuration and manifest
 - **WHEN** source discovery completes
-- **THEN** `Sample Records` SHALL be available to the aggregation pipeline with Record type and internal provenance
-- **AND** SourceService SHALL NOT call Identity Security Cloud account listing for that source
+- **THEN** `Sample Records` SHALL be resolved with `Record` type and internal provenance
+- **AND** SourceService SHALL NOT look up `Sample Records` in Identity Security Cloud or call Identity Security Cloud account listing for it
+
+#### Scenario: Unconfigured or disabled packaged dump is ignored
+
+- **GIVEN** the attached customizer contains a saved entry for `Sample Records.csv` named `Sample Records`
+- **AND** Source Settings either has no source named `Sample Records`, has `Sample Records` disabled, or has `internal` `false`
+- **WHEN** source discovery completes
+- **THEN** `Sample Records` SHALL NOT be accounted for as an Internal Record source
+- **AND** its accounts SHALL NOT be loaded or registered
+
+#### Scenario: Configured internal Record source missing from customizer package fails setup
+
+- **GIVEN** Source Settings contains an enabled source named `Sample Records` with `sourceType` `record` and `internal` `true`
+- **AND** either no customizer Internal Record directory is present or the packaged Internal Record configuration has no entry named `Sample Records`
+- **WHEN** setup validates sources
+- **THEN** setup SHALL fail before Fetch
+- **AND** the error SHALL name `Sample Records`
 
 #### Scenario: Packaged file is absent from the manifest
-- **GIVEN** the Internal Record configuration names `Sample Records.csv`
+
+- **GIVEN** Source Settings contains an enabled source named `Sample Records` with `sourceType` `record` and `internal` `true`
+- **AND** the packaged Internal Record configuration names `Sample Records.csv` for `Sample Records`
 - **AND** the attached manifest does not contain that file
 - **WHEN** setup validates sources
 - **THEN** setup SHALL fail before Fetch
@@ -322,42 +350,21 @@ When the customizer package contains an Internal Record configuration, SourceSer
 
 ### Requirement: Internal Record sources SHALL use existing Record-source processing controls
 
-Internal Record sources SHALL honor the Include record accounts in Match value saved in the Internal Record configuration. When that value is enabled they SHALL enter Map, Define, and Match processing. When it is disabled they SHALL use selective Map and unique-attribute registration without Match scoring. In either case they SHALL NOT create a Fusion account solely because they are unmatched.
+Internal Record sources SHALL honor `includeRecordAccountsForMatching` and other Record-source settings configured on the matching source entry in Source Settings. When `includeRecordAccountsForMatching` is enabled (or omitted, defaulting to true), they SHALL enter Map, Define, and Match processing. When it is disabled, they SHALL use selective Map and unique-attribute registration without Match scoring. In either case they SHALL NOT create a Fusion account solely because they are unmatched.
 
-#### Scenario: Internal record enters Match by default
-- **REMOVED** — superseded by **Saved Match flag scores the record**. Match follows the flag saved in the Internal Record configuration.
+#### Scenario: Source Settings Match flag scores the record
 
-#### Scenario: Internal record skips Match when configured
-- **REMOVED** — superseded by **Saved Match flag skips scoring**. Skipping Match is the saved flag, not a Source Settings field.
-
-#### Scenario: Saved Match flag scores the record
-- **GIVEN** an Internal Record source whose saved Include record accounts in Match value is enabled
+- **GIVEN** an enabled Internal Record source in Source Settings with `includeRecordAccountsForMatching` enabled (or omitted)
 - **WHEN** its record is processed
 - **THEN** it SHALL follow the existing Record source Match path
 - **AND** an unmatched record SHALL NOT create a Fusion account
 
-#### Scenario: Saved Match flag skips scoring
-- **GIVEN** an Internal Record source whose saved Include record accounts in Match value is disabled
+#### Scenario: Source Settings Match flag skips scoring
+
+- **GIVEN** an enabled Internal Record source in Source Settings with `includeRecordAccountsForMatching` disabled
 - **WHEN** its record is processed
 - **THEN** it SHALL register mapped unique attributes without Match scoring
 - **AND** it SHALL be released from the work queue after registration
-
-### Requirement: Source service SHALL reject an Internal Record source name that matches a configured source
-
-When an Internal Record source name equals the name of a configured source, setup SHALL fail before Fetch. The error SHALL name the shared source. A configured source with no Internal Record entry of the same name SHALL keep its Identity Security Cloud account feed.
-
-#### Scenario: Shared name fails setup
-- **GIVEN** the packaged Internal Record configuration names a source `Sample Records`
-- **AND** Source Settings contains a source named `Sample Records`
-- **WHEN** setup resolves sources
-- **THEN** setup SHALL fail before Fetch
-- **AND** the error SHALL name `Sample Records`
-
-#### Scenario: Distinct names keep the Identity Security Cloud feed
-- **GIVEN** Source Settings contains `Workday`
-- **AND** no Internal Record source is named `Workday`
-- **WHEN** setup resolves sources
-- **THEN** `Workday` SHALL be fetched from Identity Security Cloud
 
 ### Requirement: Internal Record sources SHALL apply the saved Accounts JMESPath filter
 
