@@ -182,7 +182,7 @@ const FIELD_EXPLANATIONS = {
         maxLength:
             'Truncates the rendered value to this character count. For unique definitions, the connector preserves counter suffixes when possible.',
         maxAttempts:
-            'Maximum retries when generating a unique value that collides with an existing registration. Increase for large datasets with high collision risk.',
+            'Maximum retries for collision-based disambiguation when a generated unique value collides with an existing registration (**Use incremental counter?** off). Does not apply to incremental counter generation. Increase for large datasets with high collision risk.',
         digits: 'Minimum zero-padding width for the `$counter` suffix in unique definitions (for example `3` → `001`, `002`).',
         useIncrementalCounter:
             'When enabled, `$counter` always increments sequentially across aggregations. When disabled (default), counter suffixes are added only on collision.',

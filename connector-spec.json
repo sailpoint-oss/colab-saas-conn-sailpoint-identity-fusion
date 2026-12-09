@@ -687,11 +687,11 @@
                     "items": [
                         {
                             "key": "maxAttempts",
-                            "label": "Maximum attempts for unique definition",
+                            "label": "Maximum attempts for unique definition disambiguation",
                             "type": "number",
                             "required": false,
                             "min": "1",
-                            "helpKey": "Maximum number of tries to find a value that is not already taken."
+                            "helpKey": "Maximum retries for collision-based disambiguation when a generated unique value is already registered. Does not apply to incremental counter generation."
                         },
                         {
                             "key": "uniqueAttributeDefinitions",

@@ -28,18 +28,58 @@ const COUNTER_REFERENCE = /\$(?:!\{counter\}|\{counter\}|!counter\b|counter\b)/
 
 const RFC_UUID_PATTERN =
     /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+const LOOSE_HYPHENATED_UUID_PATTERN =
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const COMPACT_UUID_PATTERN = /^[0-9a-f]{32}$/i
 
 function expressionReferencesCounter(expression: string | undefined): boolean {
     return COUNTER_REFERENCE.test(expression ?? '')
 }
 
-function isRfcUuidString(value: string): boolean {
-    return RFC_UUID_PATTERN.test(value)
+function isUuidLikeString(value: string): boolean {
+    return (
+        RFC_UUID_PATTERN.test(value) ||
+        LOOSE_HYPHENATED_UUID_PATTERN.test(value) ||
+        COMPACT_UUID_PATTERN.test(value)
+    )
 }
 
-function parseCounterLikeTrailingInteger(value: string): number | undefined {
-    if (isRfcUuidString(value)) return undefined
-    const match = value.match(/(\d+)\s*$/)
+/**
+ * Literal text before the first $counter reference when the expression has no Velocity markup
+ * in that prefix (for example `A$counter` → `A`).
+ */
+function staticLiteralPrefixBeforeCounter(expression: string): string | undefined {
+    const match = expression.match(
+        /^(.*?)\$(?:!\{counter\}|\{counter\}|!counter\b|counter\b)/
+    )
+    if (!match) return undefined
+    const prefix = match[1]
+    if (/[#$]/.test(prefix)) return undefined
+    return prefix
+}
+
+function parseCounterLikeTrailingInteger(
+    value: string,
+    definition: UniqueAttributeDefinition
+): number | undefined {
+    const trimmed = trimStr(value)
+    if (!trimmed || isUuidLikeString(trimmed)) return undefined
+
+    const prefix = staticLiteralPrefixBeforeCounter(definition.expression ?? '')
+    if (prefix !== undefined) {
+        if (!trimmed.startsWith(prefix)) return undefined
+        const suffix = trimmed.slice(prefix.length)
+        if (!/^\d+$/.test(suffix)) return undefined
+        const parsed = Number.parseInt(suffix, 10)
+        if (!Number.isFinite(parsed) || parsed <= 0) return undefined
+        const digitWidth = definition.digits ?? 1
+        if (suffix.length > digitWidth + 3) return undefined
+        return parsed
+    }
+
+    if (/^\d+$/.test(trimmed) && trimmed.length > 9) return undefined
+
+    const match = trimmed.match(/(\d+)\s*$/)
     if (!match) return undefined
     const parsed = Number.parseInt(match[1], 10)
     if (!Number.isFinite(parsed) || parsed <= 0) return undefined
@@ -519,7 +559,7 @@ export class DefinitionService {
             const registeredValues = this.getUniqueValues(key)
             let maxSuffix = 0
             for (const value of registeredValues) {
-                const trailing = parseCounterLikeTrailingInteger(value)
+                const trailing = parseCounterLikeTrailingInteger(value, definition)
                 if (trailing !== undefined && trailing > maxSuffix) {
                     maxSuffix = trailing
                 }

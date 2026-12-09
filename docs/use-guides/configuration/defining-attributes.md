@@ -25,9 +25,9 @@ This page explains **how and when** to configure settings with examples. For fie
 
 | Field                                      | Purpose                                     | Recommended value                                                                |
 | ------------------------------------------ | ------------------------------------------- | -------------------------------------------------------------------------------- |
-| **Maximum attempts for unique definition** | Cap on retries for generating unique values | 20 (default); increase for large datasets with high collision risk (e.g. 50–200) |
+| **Maximum attempts for unique definition disambiguation** | Cap on collision-based disambiguation retries when **Use incremental counter?** is off | 20 (default); increase for large datasets with high collision risk (e.g. 50–200) |
 
-**Why this matters:** For **Unique** type attributes, if the generated value already exists, the connector appends a counter and retries. This setting prevents infinite loops if the expression always produces the same value.
+**Why this matters:** For **Unique** attributes with **Use incremental counter?** off, if the generated value already exists, the connector appends a counter and retries up to this limit. It does not apply to incremental counter generation. The setting prevents infinite loops if the expression always produces the same value.
 
 ---
 
@@ -40,7 +40,7 @@ Add each attribute under **Normal Attribute Definitions** or **Unique Attribute 
 | Name, Velocity expression, static, refresh     | [Normal definitions — Attribute Definition](../../configuration/definition.md#name) |
 | Case, normalize, spaces, trim, max length      | [Transformations](../../configuration/definition.md#case)                           |
 | Unique IDs, counter, UUID, incremental counter | [Unique definitions](../../configuration/definition.md#maxattempts)                 |
-| Global unique retry cap                        | [Maximum attempts](../../configuration/definition.md#maxattempts)                   |
+| Collision disambiguation retry cap             | [Maximum attempts for unique definition disambiguation](../../configuration/definition.md#maxattempts) |
 
 **Common patterns:**
 
@@ -97,7 +97,7 @@ A blank Unique attribute is calculated during aggregation output even when the F
 2. Check if value exists on any account
 3. If unique → use value
 4. If collision → append counter (starting at 1), check again
-5. Repeat up to **Maximum attempts**
+5. Repeat up to **Maximum attempts for unique definition disambiguation**
 
 **Counter format:** `{base value}{counter}` (e.g. `jsmith1`, `jsmith2`)
 **Zero-padding:** Use **Minimum counter digits** to pad counter (e.g. digits=3 → `jsmith001`)
@@ -171,7 +171,7 @@ $UUID
 1. Before account-list Output (and on single-account paths after unique values are registered), the connector runs **incremental counter registry sync**: it raises the persisted counter to at least the registry size and the highest counter-like trailing integer among registered values (RFC UUID-shaped values are ignored).
 2. The connector reads the current counter value for this attribute from state.
 3. It increments once, applies **Minimum counter digits** for zero-padding, and substitutes `$counter` in the expression.
-4. If the rendered value is already registered, generation stops with an error log (no **Maximum attempts** retries).
+4. If the rendered value is already registered, generation stops with an error log (no disambiguation retries; this setting does not apply).
 5. Otherwise the new counter value is persisted for the next account.
 6. Preserving an existing incremental value during refresh does not raise the counter; registry sync handles catch-up when **Per base value counter?** is off.
 

@@ -59,7 +59,7 @@ For algorithm and threshold detail, see [Tuning matching algorithms](tuning-matc
 | Setting | Notes |
 | --- | --- |
 | **Unique Attribute Definitions** | Username expression with collision disambiguation |
-| **Maximum attempts** | 10+ for busy name spaces |
+| **Maximum attempts for unique definition disambiguation** | 10+ for busy name spaces (collision-based usernames; not incremental counters) |
 | **Use incremental counter?** | Optional for sequential IDs |
 
 ### Cookbook 2 — dry-run validation

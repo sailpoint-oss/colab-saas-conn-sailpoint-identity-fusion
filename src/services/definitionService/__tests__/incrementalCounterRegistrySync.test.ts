@@ -58,6 +58,60 @@ describe('DefinitionService.syncIncrementalCountersFromRegistry', () => {
         expect(await service.getStateObject()).toEqual({ lifetimeOneId: 922 })
     })
 
+    it('re-establishes the counter from the registry when fusionState was cleared', async () => {
+        const service = createService([
+            {
+                name: 'lifetimeOneId',
+                expression: 'A$counter',
+                useIncrementalCounter: true,
+                digits: 3,
+                counterStart: 1,
+            },
+        ])
+        await service.initializeCounters()
+        registerValues(service, 'lifetimeOneId', ['A100', 'A922'])
+
+        await service.syncIncrementalCountersFromRegistry()
+
+        expect(await service.getStateObject()).toEqual({ lifetimeOneId: 922 })
+    })
+
+    it('ignores hyphenless UUID-shaped registered values when computing the floor', async () => {
+        const service = createService([
+            {
+                name: 'lifetimeOneId',
+                expression: 'A$counter',
+                useIncrementalCounter: true,
+                digits: 3,
+                counterStart: 1,
+            },
+        ])
+        await service.initializeCounters()
+        registerValues(service, 'lifetimeOneId', ['A922', '7057bcf18102454193dde00746b7be7e'])
+
+        await service.syncIncrementalCountersFromRegistry()
+
+        expect(await service.getStateObject()).toEqual({ lifetimeOneId: 922 })
+    })
+
+    it('ignores prefixed values whose numeric suffix is far wider than configured digits', async () => {
+        const service = createService([
+            {
+                name: 'lifetimeOneId',
+                expression: 'A$counter',
+                useIncrementalCounter: true,
+                digits: 3,
+                counterStart: 1,
+            },
+        ])
+        await service.initializeCounters()
+        registerValues(service, 'lifetimeOneId', ['A922', 'A3380536524'])
+
+        await service.syncIncrementalCountersFromRegistry()
+
+        expect(await service.getStateObject()).toEqual({ lifetimeOneId: 922 })
+    })
+
     it('ignores RFC UUID-shaped registered values when computing the floor', async () => {
         const service = createService([
             {

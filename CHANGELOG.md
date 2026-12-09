@@ -11,6 +11,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Dates u
 ### 🔧 Improvements
 
 - **Incremental counter registry sync** — Global incremental Unique attributes (`useIncrementalCounter` on, `counterPerBase` off) now sync the persisted counter from the in-memory unique registry once per account-list aggregation (after Process registration, before Output JIT generation) and on single-account paths before unique refresh. The floor uses registry size and counter-like trailing integers; RFC UUID-shaped registered values no longer inflate the counter. Global incremental generation performs one counter step and one register attempt per account (no **Maximum attempts** retry loop); preserve during refresh no longer seeds from trailing digits.
+- **Incremental counter sync ignores UUID-like and oversized suffixes** — Registry sync now treats hyphenless 32-character hex strings and non-RFC hyphenated UUID shapes as non-counter-like, matches simple literal-prefix expressions (for example `A$counter`) when classifying values, and ignores numeric suffixes wider than **Minimum counter digits** plus a small slack so corrupted values cannot raise `fusionState` into billion-scale counters.
+- **Unique definition disambiguation setting label** — Renamed **Maximum attempts for unique definition** to **Maximum attempts for unique definition disambiguation** in the connector UI and docs so it is clear the cap applies to collision-based disambiguation, not incremental counter generation.
 
 ### 📚 Documentation
 
