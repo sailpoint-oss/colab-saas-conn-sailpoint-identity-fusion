@@ -8,11 +8,10 @@
         "build": "npx ncc build ./src/index.ts -o ./dist -m -C",
         "docs:install": "node scripts/docs-venv.cjs install",
         "docs:prepare": "node scripts/prepare-docs.cjs",
-        "docs:sync-home": "node scripts/sync-docs-home.cjs",
         "docs:build": "npm run docs:prepare && node scripts/docs-venv.cjs build",
         "docs:serve": "npm run docs:prepare && node scripts/docs-venv.cjs serve",
         "pat-scopes:recommend": "node scripts/recommend-pat-scopes.cjs",
-        "start": "node scripts/proxy-server.cjs dist/index.js",
+        "start": "npm run debug",
         "debug": "node scripts/proxy-server.cjs dist/index.js",
         "debug:messages": "mkdir -p logs && LOG_FILE=logs/debug-messages-$(date +%Y%m%d).log node scripts/debug-messages.cjs",
         "proxy": "concurrently \"cross-env node scripts/proxy-server.cjs dist/index.js\" \"wait-on tcp:3000 && npx tmole 3000\"",
@@ -26,12 +25,11 @@
         "test-recording": "node scripts/test-recording.js",
         "refresh-recording-reports": "node scripts/refresh-scenario-reports.js",
         "lint": "npx eslint . && node scripts/check-connector-spec-help.cjs && node scripts/check-changelog-version.cjs && npx knip",
-        "lint:docs-code": "npx eslint \"src/**/*.{ts,js,mjs,cjs}\"",
         "lint:markdown": "npx markdownlint \"README.md\" \"docs/**/*.md\"",
         "lint:docs-guides": "node scripts/check-use-guide-structure.cjs",
-        "ci:refactor-review": "node scripts/ci-eslint-changed.cjs",
-        "ci:docs-code-review": "node scripts/ci-eslint-changed.cjs",
-        "ci:docs-review": "node scripts/ci-markdown-changed.cjs && node scripts/check-lean-ctx-docs.cjs && node scripts/check-use-guide-structure.cjs && npm run docs:prepare && (python3 -m pip install --user -r requirements-docs.txt || true) && python3 -m mkdocs build && node scripts/ci-check-readme-changelog.cjs",
+        "ci:eslint-changed": "node scripts/ci-eslint-changed.cjs",
+        "ci:quality": "npm run typecheck && npm test && npm run lint && npm run build",
+        "ci:docs-review": "node scripts/ci-markdown-changed.cjs && node scripts/check-lean-ctx-docs.cjs && node scripts/check-use-guide-structure.cjs && npm run docs:prepare && python3 -m mkdocs build && node scripts/ci-check-readme-changelog.cjs",
         "prettier": "npx prettier --write .",
         "prepack-zip": "npm ci && npm run build",
         "pack-zip": "node scripts/pack-connector-zip.cjs",
@@ -40,7 +38,8 @@
         "test:watch": "vitest",
         "test:coverage": "vitest run --coverage",
         "test:scenario": "vitest run --config vitest.scenario.config.ts",
-        "typecheck": "tsc"
+        "typecheck": "tsc",
+        "typecheck:tests": "tsc -p tsconfig.test.json"
     },
     "engines": {
         "node": "^24.0.0"

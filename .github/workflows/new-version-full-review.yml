@@ -18,14 +18,12 @@ env:
     FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 jobs:
-    refactor-quality:
-        name: Refactor quality
+    connector-quality:
+        name: Connector quality
         runs-on: ubuntu-latest
         steps:
             - name: Checkout
               uses: actions/checkout@v4
-              with:
-                  fetch-depth: 0
             - name: Setup Node
               uses: actions/setup-node@v4
               with:
@@ -33,11 +31,11 @@ jobs:
                   cache: npm
             - name: Install dependencies
               run: npm ci
-            - name: Run refactor quality checks
-              run: npm run ci:refactor-review
+            - name: Run connector quality checks
+              run: npm run ci:quality
 
-    code-docs-quality:
-        name: JSDoc and inline docs quality
+    eslint-changed:
+        name: ESLint (changed src)
         runs-on: ubuntu-latest
         steps:
             - name: Checkout
@@ -51,8 +49,8 @@ jobs:
                   cache: npm
             - name: Install dependencies
               run: npm ci
-            - name: Run JSDoc and inline docs checks
-              run: npm run ci:docs-code-review
+            - name: Lint changed source files
+              run: npm run ci:eslint-changed
 
     docs-review:
         name: Docs and README changelog review
@@ -89,5 +87,3 @@ jobs:
 #      contents: write
 #      pull-requests: write
 #      issues: write
-
-

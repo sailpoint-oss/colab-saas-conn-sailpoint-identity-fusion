@@ -20,12 +20,15 @@ Requires Node.js 24 (see `.nvmrc`).
 | `npm run build` | Build to `dist/` |
 | `npm test` | Unit tests (Vitest) |
 | `npm run test:scenario` | Scenario recording tests |
+| `npm run typecheck` | TypeScript check for production `src/` (excludes `__tests__`) |
+| `npm run typecheck:tests` | TypeScript check including tests (opt-in; fixtures may lag strict types) |
 | `npm run lint` | ESLint, connector spec check, changelog version check, dead code check |
+| `npm run ci:quality` | `typecheck`, `test`, `lint`, and `build` (CI gate on PRs) |
 | `npm run lint:markdown` | Markdown lint for README and docs |
 | `npm run lint:docs-guides` | Use-guide structure check |
 | `npm run prettier` | Format all files |
 
-Run `npm run lint` before committing. For changes under `docs/use-guides/`, also run `npm run lint:docs-guides`.
+Run `npm run lint` before committing. Before a PR, run `npm run ci:quality` or the same steps individually. For changes under `docs/use-guides/`, also run `npm run lint:docs-guides`.
 
 ## Code Conventions
 

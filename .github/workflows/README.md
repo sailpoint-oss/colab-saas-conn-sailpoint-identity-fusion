@@ -6,7 +6,7 @@ This directory contains AI-powered pull request review workflows using Cursor an
 
 | Workflow                             | Description                                                      | Trigger                                |
 | ------------------------------------ | ---------------------------------------------------------------- | -------------------------------------- |
-| `new-version-full-review.yml`        | Main orchestrator: runs all quality checks + AI OpenCode reviews | PR opened/synced on `main`             |
+| `new-version-full-review.yml`        | Main orchestrator: `ci:quality`, ESLint on changed `src/`, docs review | PR opened/synced on `main`             |
 | `ai-opencode-review.yml`             | Wrapper: runs all 4 OpenCode reviews in parallel                 | `workflow_call` or `workflow_dispatch` |
 | `ai-cursor-review.yml`               | Wrapper: runs all 4 Cursor reviews in parallel                   | `workflow_call` or `workflow_dispatch` |
 | `ai-docs-review-cursor.yml`          | Docs review using Cursor CLI                                     | `workflow_call` or `workflow_dispatch` |
