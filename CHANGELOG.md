@@ -8,6 +8,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Dates u
 
 ## 2026-12-08 · v2.2.0
 
+### 🔧 Improvements
+
+- **Incremental counter registry sync** — Global incremental Unique attributes (`useIncrementalCounter` on, `counterPerBase` off) now sync the persisted counter from the in-memory unique registry once per account-list aggregation (after Process registration, before Output JIT generation) and on single-account paths before unique refresh. The floor uses registry size and counter-like trailing integers; RFC UUID-shaped registered values no longer inflate the counter. Global incremental generation performs one counter step and one register attempt per account (no **Maximum attempts** retry loop); preserve during refresh no longer seeds from trailing digits.
+
 ### 📚 Documentation
 
 - **Production rollout with existing identities** — New deployment guide at `docs/use-guides/deployment/existing-identities-production-rollout.md` (managed-source-first rollout, identity scope off by default, Track 1 Fusion accounts before Track 2 profile cutover, shadow Fusion profile with **per-identity refresh** pilots). Navigation links from getting started, home, and configuration guides.

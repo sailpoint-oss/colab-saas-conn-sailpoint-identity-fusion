@@ -43,6 +43,7 @@ export const resetAction = async (
     })
     assert(rebuilt, `Fusion account not found for identity: ${targetIdentity}`)
 
+    await definition.syncIncrementalCountersFromRegistry()
     await definition.refreshUniqueAttributes(rebuilt)
 
     for (const key of Object.keys(fusionAccount.attributes)) {

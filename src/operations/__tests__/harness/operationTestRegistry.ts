@@ -114,6 +114,7 @@ export function createOperationTestRegistry(options: TestRegistryOptions = {}): 
 
     const definition = registry.definition as any
     definition.initializeCounters = vi.fn().mockResolvedValue(undefined)
+    definition.syncIncrementalCountersFromRegistry = vi.fn().mockResolvedValue(undefined)
     definition.registerUniqueValuesFromManagedSourceAccounts = vi.fn()
     definition.refreshUniqueAttributes = vi.fn().mockResolvedValue(undefined)
     definition.saveState = vi.fn().mockResolvedValue(undefined)

@@ -27,5 +27,6 @@ export async function refreshBlankUniqueAttributes(
         await sources.fetchFusionAccounts()
         definition.registerUniqueValuesFromManagedSourceAccounts(sources.fusionAccounts)
     }
+    await definition.syncIncrementalCountersFromRegistry()
     await definition.refreshUniqueAttributes(fusionAccount)
 }

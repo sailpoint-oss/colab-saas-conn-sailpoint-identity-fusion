@@ -240,7 +240,7 @@ export async function refreshPhase(serviceRegistry: ServiceRegistry): Promise<vo
 // --- Phase 4: Process ---
 
 export async function processPhase(serviceRegistry: ServiceRegistry, _options: PhaseOptions): Promise<void> {
-    const { log, fusion, identities, sources, forms } = serviceRegistry
+    const { log, fusion, identities, sources, forms, definition } = serviceRegistry
 
     await log.runStep('process-identities', () => fusion.processIdentities(), {
         track: 'FusionService.processIdentities',
@@ -327,6 +327,10 @@ export async function processPhase(serviceRegistry: ServiceRegistry, _options: P
             'forms-created': forms.formsCreated,
             'instances-sent': forms.formInstancesCreated,
         },
+    })
+
+    await log.runStep('incremental-counter-sync', () => definition.syncIncrementalCountersFromRegistry(), {
+        track: 'DefinitionService.syncIncrementalCountersFromRegistry',
     })
 
     const matchOutcomes = formatMatchOutcomesSegment(log.getCumulativeOutcomes(), true)

@@ -979,14 +979,30 @@ The ubiquitous-language glossary SHALL define **Per base value counter** as an i
 - **THEN** a **Per base value counter** entry SHALL define it as an incremental counter stored per base value
 - **AND** the entry SHALL state that **Per base value counter?** defaults to off and applies only when **Use incremental counter?** is on
 
+### Requirement: Glossary incremental counter registry sync entry
+
+The ubiquitous-language glossary SHALL define **Incremental counter registry sync** as a once-per-run step that raises single-attribute incremental Unique counters from the in-memory registered-value set and persisted `fusionState` before Output mints new values. The entry SHALL state that RFC UUID-shaped registered values SHALL NOT raise the counter floor. The entry SHALL state that sync runs after Process-phase registration on account-list aggregations.
+
+#### Scenario: Glossary lists incremental counter registry sync
+
+- **WHEN** the ubiquitous-language spec is read
+- **THEN** an **Incremental counter registry sync** entry SHALL describe sync before Output JIT generation
+- **AND** the entry SHALL distinguish sync from per-account preserve during `refreshUniqueAttributes`
+
 ### Requirement: Glossary incremental counter entry names the per-base option
 
-The **Incremental counter** glossary entry SHALL state that **Use incremental counter?** keeps one persistent counter for the attribute unless **Per base value counter?** is on.
+The **Incremental counter** glossary entry SHALL state that **Use incremental counter?** keeps one persistent counter for the attribute unless **Per base value counter?** is on. The entry SHALL state that account-list aggregations run **incremental counter registry sync** after unique values are registered and before Output generates new incremental values. The entry SHALL state that global incremental generation does not retry on registry collision and does not use `maxAttempts`.
 
 #### Scenario: Incremental counter entry names the per-base option
 - **GIVEN** a reader consults the ubiquitous-language spec glossary
 - **WHEN** they look up **Incremental counter**
 - **THEN** the entry SHALL state that the attribute has one persistent counter unless **Per base value counter?** is on
+
+#### Scenario: Incremental counter entry mentions registry sync
+
+- **WHEN** the **Incremental counter** glossary entry is read
+- **THEN** it SHALL name **incremental counter registry sync**
+- **AND** it SHALL state that collision retries apply to collision-based disambiguation, not to global incremental counters
 
 ### Requirement: Glossary $counter entry distinguishes incremental mode
 
@@ -1274,7 +1290,8 @@ Fusion accounts carry two kinds of entitlements in their schema, distinguished b
 | **$originSource** | In Define templates, resolves to the name of the source that originally created this Fusion account. Distinct from the **$originSource Source-name token** in Map Source name fields. |
 | **Base value** | The unique-attribute expression rendered with `$counter` empty, after trim, case, spaces, and normalize, then cut so a configured maximum length still has room for the counter. |
 | **Per base value counter** | An incremental counter stored per base value rather than once for the attribute. The label is **Per base value counter?** and the key is `counterPerBase`. Defaults to off and applies only when **Use incremental counter?** is on. |
-| **Incremental counter** | A persistent counter that survives across aggregations. **Use incremental counter?** keeps one counter for the attribute unless **Per base value counter?** is on. Controlled by **Use incremental counter?**, **Per base value counter?**, and **Counter start value**. When **Use incremental counter?** is off, collision-based disambiguation is used instead. |
+| **Incremental counter** | A persistent counter that survives across aggregations. **Use incremental counter?** keeps one counter for the attribute unless **Per base value counter?** is on. Account-list aggregations run **incremental counter registry sync** after unique values are registered and before Output generates new incremental values. Global incremental generation does not retry on registry collision and does not use `maxAttempts`. Controlled by **Use incremental counter?**, **Per base value counter?**, and **Counter start value**. When **Use incremental counter?** is off, collision-based disambiguation is used instead. |
+| **Incremental counter registry sync** | A once-per-run step that raises single-attribute incremental Unique counters from the in-memory registered-value set and persisted `fusionState` before Output mints new values. RFC UUID-shaped registered values do not raise the counter floor. Runs after Process-phase registration on account-list aggregations. |
 | **Collision-based disambiguation** | The default unique-value strategy: the expression is re-evaluated with an incrementing `$counter` suffix until a value is found that is not already in use, up to **Maximum attempts**. |
 
 ### Configuration vocabulary

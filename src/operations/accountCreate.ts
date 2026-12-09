@@ -80,6 +80,7 @@ export const accountCreate = async (serviceRegistry: ServiceRegistry, input: Std
         }
         fusionIdentity.collections.statuses.add(StatusEntitlement.Requested, 'Status set by accountCreate operation')
 
+        await definition.syncIncrementalCountersFromRegistry()
         await definition.refreshUniqueAttributes(fusionIdentity)
         log.stepEnd('process-identity')
 

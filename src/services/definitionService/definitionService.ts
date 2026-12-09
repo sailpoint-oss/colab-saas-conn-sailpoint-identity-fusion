@@ -26,8 +26,24 @@ import type { SourceService } from '../sourceService'
 
 const COUNTER_REFERENCE = /\$(?:!\{counter\}|\{counter\}|!counter\b|counter\b)/
 
+const RFC_UUID_PATTERN =
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+
 function expressionReferencesCounter(expression: string | undefined): boolean {
     return COUNTER_REFERENCE.test(expression ?? '')
+}
+
+function isRfcUuidString(value: string): boolean {
+    return RFC_UUID_PATTERN.test(value)
+}
+
+function parseCounterLikeTrailingInteger(value: string): number | undefined {
+    if (isRfcUuidString(value)) return undefined
+    const match = value.match(/(\d+)\s*$/)
+    if (!match) return undefined
+    const parsed = Number.parseInt(match[1], 10)
+    if (!Number.isFinite(parsed) || parsed <= 0) return undefined
+    return parsed
 }
 
 function isBaseCounterMap(value: AttributeCounterState): value is Record<string, number> {
@@ -487,6 +503,52 @@ export class DefinitionService {
         this.log.debug(`All incremental counters initialized. Current values: ${JSON.stringify(finalCounters)}`)
     }
 
+    /**
+     * Raises single-attribute incremental counters from the in-memory unique registry
+     * before Output mints new values. Skips per-base incremental definitions.
+     */
+    public async syncIncrementalCountersFromRegistry(): Promise<void> {
+        const stateWrapper = this.getStateWrapper()
+        const definitions = this.uniqueDefinitions.filter(
+            (definition) => definition.useIncrementalCounter && !this.usesPerBaseCounter(definition)
+        )
+        if (definitions.length === 0) return
+
+        for (const definition of definitions) {
+            const key = definition.name
+            const registeredValues = this.getUniqueValues(key)
+            let maxSuffix = 0
+            for (const value of registeredValues) {
+                const trailing = parseCounterLikeTrailingInteger(value)
+                if (trailing !== undefined && trailing > maxSuffix) {
+                    maxSuffix = trailing
+                }
+            }
+
+            const persisted = stateWrapper.get(key)
+            const persistedFloor =
+                typeof persisted === 'number' ? persisted : (definition.counterStart ?? 1) - 1
+            const floor = Math.max(persistedFloor, registeredValues.size, maxSuffix)
+            const current =
+                typeof persisted === 'number' ? persisted : (definition.counterStart ?? 1) - 1
+
+            if (floor <= current) continue
+
+            const lockKey = `counter:${key}`
+            await this.locks.withLock(lockKey, async () => {
+                const stored = stateWrapper.get(key)
+                const storedNumber =
+                    typeof stored === 'number' ? stored : (definition.counterStart ?? 1) - 1
+                if (floor > storedNumber) {
+                    stateWrapper.set(key, floor)
+                    this.log.debug(
+                        `Incremental counter registry sync raised ${key} from ${storedNumber} to ${floor}`
+                    )
+                }
+            })
+        }
+    }
+
     public async saveState(): Promise<void> {
         const stateObject = await this.getStateObject()
         this.log.info(`Saving state object: ${JSON.stringify(stateObject)}`)
@@ -823,9 +885,6 @@ export class DefinitionService {
             if (hasValue && !fusionAccount.needsReset) {
                 const valueStr = String(existingValue)
                 this.getUniqueValues(name).add(valueStr)
-                if (definition.useIncrementalCounter && !definition.counterPerBase) {
-                    await this.seedIncrementalCounterFromExistingValue(definition, valueStr)
-                }
                 return
             }
 
@@ -902,7 +961,7 @@ export class DefinitionService {
             if (definition.counterPerBase) {
                 return await this.generateWithPerBaseCounter(definition, fusionAccount, context)
             }
-            return await this.generateWithIncrementalCounter(definition, fusionAccount, context, maxAttempts)
+            return await this.generateWithIncrementalCounter(definition, fusionAccount, context)
         }
 
         return await this.generateWithCollisionDisambiguation(definition, fusionAccount, context, maxAttempts)
@@ -911,47 +970,40 @@ export class DefinitionService {
     private async generateWithIncrementalCounter(
         definition: UniqueAttributeDefinition,
         fusionAccount: FusionAccount,
-        context: Record<string, any>,
-        maxAttempts: number
+        context: Record<string, any>
     ): Promise<any> {
         const stateWrapper = this.getStateWrapper()
         const counterFn = stateWrapper.getCounter(definition.name)
         const digits = definition.digits ?? 1
 
-        for (let attempt = 0; attempt < maxAttempts; attempt++) {
-            const counterValue = await counterFn()
-            context.counter = padNumber(counterValue, digits)
+        const counterValue = await counterFn()
+        context.counter = padNumber(counterValue, digits)
 
-            this.injectUUIDIfNeeded(definition, context)
+        this.injectUUIDIfNeeded(definition, context)
 
-            const result = evaluateAttributeTemplate(definition, context)
-            if (result.error) {
-                this.log.error(result.error)
-                return undefined
-            }
-            const value = result.value
-            if (value === undefined || value === null) return undefined
+        const result = evaluateAttributeTemplate(definition, context)
+        if (result.error) {
+            this.log.error(result.error)
+            return undefined
+        }
+        const value = result.value
+        if (value === undefined || value === null) return undefined
+        this.debugUniqueGeneration(
+            `[${fusionAccount.name}] ${definition.name} = ${typeof value === 'object' ? JSON.stringify(value) : value}`
+        )
+
+        const strValue = typeof value === 'object' ? JSON.stringify(value) : String(value)
+        if (await this.tryRegisterUniqueValue(definition.name, strValue)) {
             this.debugUniqueGeneration(
-                `[${fusionAccount.name}] ${definition.name} = ${typeof value === 'object' ? JSON.stringify(value) : value}`
+                `Generated unique value (incremental) for attribute ${definition.name}: ${strValue}`
             )
-
-            const strValue = typeof value === 'object' ? JSON.stringify(value) : String(value)
-            if (await this.tryRegisterUniqueValue(definition.name, strValue)) {
-                this.debugUniqueGeneration(
-                    `Generated unique value (incremental) for attribute ${definition.name}: ${strValue}`
-                )
-                return value
-            }
-
-            this.debugUniqueGeneration(
-                `Collision on incremental counter for ${definition.name}, retrying (attempt ${attempt + 1})`
-            )
+            return value
         }
 
         this.log.error(
-            `DefinitionService: Failed to generate unique value for attribute ${definition.name} ` +
+            `DefinitionService: Incremental counter collision for attribute ${definition.name} ` +
                 `for account: ${fusionAccount.name ?? fusionAccount.managedKey ?? 'unknown'} ` +
-                `(${fusionAccount.sourceName}) after ${maxAttempts} attempts (incremental counter)`
+                `(${fusionAccount.sourceName}) — rendered value "${strValue}" is already registered`
         )
         return undefined
     }
@@ -1189,30 +1241,6 @@ export class DefinitionService {
 
         const finalVal = String(transformed)
         return !this.getUniqueValues(definition.name).has(finalVal)
-    }
-
-    private async seedIncrementalCounterFromExistingValue(
-        definition: UniqueAttributeDefinition,
-        value: string
-    ): Promise<void> {
-        const match = value.match(/(\d+)\s*$/)
-        if (!match) return
-        const parsed = Number.parseInt(match[1], 10)
-        if (!Number.isFinite(parsed) || parsed <= 0) return
-
-        const stateWrapper = this.getStateWrapper()
-        const key = definition.name
-        const lockKey = `counter:${key}`
-        await this.locks.withLock(lockKey, async () => {
-            if (typeof stateWrapper.get(key) !== 'number') {
-                const start = definition.counterStart ?? 1
-                await stateWrapper.initCounter(key, start)
-            }
-            const nextCurrent = stateWrapper.get(key)
-            if (typeof nextCurrent === 'number' && parsed > nextCurrent) {
-                stateWrapper.set(key, parsed)
-            }
-        })
     }
 
     // ========================================================================

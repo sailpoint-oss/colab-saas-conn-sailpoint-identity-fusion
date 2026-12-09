@@ -393,7 +393,7 @@ describe('DefinitionService.refreshUniqueAttributes preservation', () => {
         expect(mockLog.error).not.toHaveBeenCalled()
     })
 
-    it('seeds the persistent counter from existing incremental values', async () => {
+    it('does not seed the persistent counter during preserve; registry sync catches up', async () => {
         const service = createService([
             {
                 name: 'UID',
@@ -408,6 +408,9 @@ describe('DefinitionService.refreshUniqueAttributes preservation', () => {
         const existing = createFusionAccount({ UID: 'NG015' })
         await service.refreshUniqueAttributes(existing)
 
+        expect(await service.getStateObject()).toEqual({ UID: 0 })
+
+        await service.syncIncrementalCountersFromRegistry()
         expect(await service.getStateObject()).toEqual({ UID: 15 })
 
         const next = createFusionAccount({})

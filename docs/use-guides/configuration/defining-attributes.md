@@ -168,10 +168,12 @@ $UUID
 
 **How it works:**
 
-1. The connector reads the current counter value for this attribute from state.
-2. It increments, applies **Minimum counter digits** for zero-padding, and substitutes `$counter` in the expression.
-3. The new counter value is persisted for the next account.
-4. A kept value can raise the single attribute counter from its trailing digits. That seeding does not run when **Per base value counter?** is on.
+1. Before account-list Output (and on single-account paths after unique values are registered), the connector runs **incremental counter registry sync**: it raises the persisted counter to at least the registry size and the highest counter-like trailing integer among registered values (RFC UUID-shaped values are ignored).
+2. The connector reads the current counter value for this attribute from state.
+3. It increments once, applies **Minimum counter digits** for zero-padding, and substitutes `$counter` in the expression.
+4. If the rendered value is already registered, generation stops with an error log (no **Maximum attempts** retries).
+5. Otherwise the new counter value is persisted for the next account.
+6. Preserving an existing incremental value during refresh does not raise the counter; registry sync handles catch-up when **Per base value counter?** is off.
 
 **Fields:**
 
