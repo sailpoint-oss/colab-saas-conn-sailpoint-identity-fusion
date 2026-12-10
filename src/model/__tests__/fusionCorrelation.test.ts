@@ -27,11 +27,50 @@ describe('FusionCorrelation', () => {
     })
 
     describe('updateStatus', () => {
-        it('sets correlated when no missing accounts remain', () => {
-            correlation.updateStatus((v) => { uncorrelatedFlag = v })
+        it('sets correlated when no missing accounts remain and at least one managed account is linked', () => {
+            collections.accounts.add('src-a::native-1')
+            correlation.updateStatus((v) => {
+                uncorrelatedFlag = v
+            })
             expect(collections.statusesSet.has('uncorrelated')).toBe(false)
             expect(collections.actionsSet.has('correlated')).toBe(true)
             expect(uncorrelatedFlag).toBe(false)
+        })
+
+        it('does not grant correlated when no managed accounts are linked and no ISC identity contributes', () => {
+            correlation.updateStatus((v) => {
+                uncorrelatedFlag = v
+            })
+            expect(collections.actionsSet.has('correlated')).toBe(false)
+            expect(collections.statusesSet.has('uncorrelated')).toBe(true)
+            expect(uncorrelatedFlag).toBe(true)
+        })
+
+        it('grants correlated when no managed accounts are linked but a scoped ISC identity contributes', () => {
+            correlation.updateStatus(
+                (v) => {
+                    uncorrelatedFlag = v
+                },
+                undefined,
+                { linkedFusionIdentityId: 'isc-identity-1' }
+            )
+            expect(collections.actionsSet.has('correlated')).toBe(true)
+            expect(collections.statusesSet.has('uncorrelated')).toBe(false)
+            expect(uncorrelatedFlag).toBe(false)
+        })
+
+        it('does not grant correlated for an identity-linked account while missing accounts remain', () => {
+            collections.accounts.addMissing('src-a::missing-1')
+            correlation.updateStatus(
+                (v) => {
+                    uncorrelatedFlag = v
+                },
+                undefined,
+                { linkedFusionIdentityId: 'isc-identity-1' }
+            )
+            expect(collections.actionsSet.has('correlated')).toBe(false)
+            expect(collections.statusesSet.has('uncorrelated')).toBe(true)
+            expect(uncorrelatedFlag).toBe(true)
         })
 
         it('sets uncorrelated when missing accounts exist', () => {
@@ -48,6 +87,7 @@ describe('FusionCorrelation', () => {
                 grantCount++
             }
 
+            collections.accounts.add('src-a::native-1')
             correlation.updateStatus(undefined, onGranted)
             expect(grantCount).toBe(1)
 

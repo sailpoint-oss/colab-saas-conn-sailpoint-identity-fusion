@@ -299,6 +299,8 @@ export class FusionLayers {
         } else {
             this.collections.statuses.remove(StatusEntitlement.Orphan)
         }
+
+        this.ensureIdentitiesSourceWhenIdentityContributes(attributeBag, identityInfo?.id)
     }
 
     // ============================================================================
@@ -351,6 +353,21 @@ export class FusionLayers {
         this.collections.matches.replaceAll(fusionMatches)
         if (fusionMatches.length > 0) {
             this.isMatchValue = true
+        }
+    }
+
+    private ensureIdentitiesSourceWhenIdentityContributes(
+        attributeBag: { current: Attributes },
+        fusionIdentityId?: string
+    ): void {
+        const fromIdentity = isIdentityOriginFusionAccount(
+            this.originSourceValue,
+            attributeBag.current,
+            this.collections.statusesSet.has(StatusEntitlement.Baseline)
+        )
+        const scopedIdentityContributes = Boolean(trimStr(fusionIdentityId))
+        if (fromIdentity || scopedIdentityContributes) {
+            this.collections.sources.add(IDENTITIES_SOURCE_NAME)
         }
     }
 

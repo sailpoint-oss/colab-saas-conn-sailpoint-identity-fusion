@@ -503,9 +503,13 @@ export class FusionAccount {
     }
 
     updateCorrelationStatus(onCorrelatedActionGranted?: () => void): void {
-        this.correlation.updateStatus((v: boolean) => {
-            this.layers.uncorrelated = v
-        }, onCorrelatedActionGranted)
+        this.correlation.updateStatus(
+            (v: boolean) => {
+                this.layers.uncorrelated = v
+            },
+            onCorrelatedActionGranted,
+            { linkedFusionIdentityId: this.identityId }
+        )
     }
 
     get correlationPromises(): Array<Promise<unknown>> {

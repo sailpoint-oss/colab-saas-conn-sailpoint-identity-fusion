@@ -1,6 +1,12 @@
+import { trimStr } from '../utils/safeRead'
 import { FusionAction } from './fusionAction'
 import { StatusEntitlement } from './statusEntitlement'
 import type { FusionCollections } from './fusionCollections'
+
+export type FusionCorrelationStatusContext = {
+    /** ISC identity id when a scoped identity contributes to this Fusion account. */
+    linkedFusionIdentityId?: string
+}
 
 /**
  * Fusion account collaborator for correlation promises and mark-correlated helpers on one account.
@@ -22,12 +28,19 @@ export class FusionCorrelation {
 
     updateStatus(
         setUncorrelated?: (v: boolean) => void,
-        onCorrelatedActionGranted?: () => void
+        onCorrelatedActionGranted?: () => void,
+        context?: FusionCorrelationStatusContext
     ): void {
         const hadCorrelated = this.collections.hasAction(FusionAction.Correlated)
-        const hasAllAccountsCorrelated = this.collections.missingAccountIds.size === 0
+        const hasMissingAccounts = this.collections.missingAccountIds.size > 0
+        const hasLinkedManagedAccounts = this.collections.accountIds.size > 0
+        const hasLinkedFusionIdentity = Boolean(trimStr(context?.linkedFusionIdentityId))
+        const noManagedCorrelationWorkRemaining =
+            !hasMissingAccounts && !hasLinkedManagedAccounts && hasLinkedFusionIdentity
+        const isFullyCorrelated =
+            !hasMissingAccounts && (hasLinkedManagedAccounts || noManagedCorrelationWorkRemaining)
 
-        if (hasAllAccountsCorrelated) {
+        if (isFullyCorrelated) {
             this.collections.statuses.remove(StatusEntitlement.Uncorrelated)
             this.collections.actions.add(FusionAction.Correlated)
             if (setUncorrelated) setUncorrelated(false)

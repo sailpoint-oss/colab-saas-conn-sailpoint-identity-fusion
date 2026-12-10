@@ -978,6 +978,58 @@ describe('FusionAccount', () => {
             expect(acc.collections.statuses.isOrphan()).toBe(false)
         })
 
+        it('retains Identities in sources for identity-origin accounts with no managed contributors', () => {
+            const identity: IdentityDocument = { id: 'id-1', name: 'test-identity', attributes: {} } as any
+            const acc = FusionAccount.fromIdentity(identity)
+            acc.collections.sources.remove(IDENTITIES_SOURCE_NAME)
+
+            const run = new FusionRun()
+            acc.addManagedAccountLayer(run, { pruneDeleted: true })
+
+            expect(acc.collections.sourcesSet.has(IDENTITIES_SOURCE_NAME)).toBe(true)
+        })
+
+        it('re-asserts Identities in sources when a scoped identity remains after managed accounts drop', () => {
+            const acc = FusionAccount.fromFusionAccount({
+                nativeIdentity: 'fusion-1',
+                id: 'isc-1',
+                name: 'Scoped Identity Fusion',
+                sourceName: 'Identity Fusion NG',
+                identityId: 'id-1',
+                attributes: {
+                    originSource: 'HR',
+                    originAccount: 'src-hr::hr-1',
+                    accounts: [],
+                    sources: ['HR'],
+                },
+            } as unknown as Account)
+
+            const run = new FusionRun()
+            acc.addManagedAccountLayer(run, { pruneDeleted: true })
+
+            expect(acc.collections.sourcesSet.has(IDENTITIES_SOURCE_NAME)).toBe(true)
+        })
+
+        it('grants correlated without uncorrelated when a scoped identity has no managed correlation work', () => {
+            const acc = FusionAccount.fromFusionAccount({
+                nativeIdentity: 'fusion-1',
+                id: 'isc-1',
+                name: 'Scoped Identity Fusion',
+                sourceName: 'Identity Fusion NG',
+                identityId: 'id-1',
+                attributes: {
+                    originSource: 'HR',
+                    originAccount: 'src-hr::hr-1',
+                    accounts: [],
+                },
+            } as unknown as Account)
+
+            acc.updateCorrelationStatus()
+
+            expect(acc.collections.actionsSet.has('correlated')).toBe(true)
+            expect(acc.collections.statusesSet.has('uncorrelated')).toBe(false)
+        })
+
         describe('record-source accounts do not contribute', () => {
             const recordAccount = {
                 id: 'isc-crm-1',
