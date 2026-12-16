@@ -246,6 +246,7 @@ export class FusionLayers {
             addBlendHistory,
             skipBlendHistoryForManagedKeys,
             onBlend,
+            identityInfo?.id,
             modified,
             materializeSourceSnapshots
         )
@@ -256,6 +257,7 @@ export class FusionLayers {
             skipBlendHistoryForManagedKeys,
             onBlend,
             onQueueScan,
+            identityInfo?.id,
             modified,
             materializeSourceSnapshots
         )
@@ -570,12 +572,14 @@ export class FusionLayers {
         addBlendHistory: boolean,
         skipBlendHistoryForManagedKeys?: ReadonlySet<string>,
         onBlend?: (account: Account) => void,
+        fusionIdentityId?: string,
         fusionModified?: string,
         materializeSourceSnapshots: boolean = true
     ): void {
         if (this.collections.accountIds.size === 0) return
 
         for (const accountId of this.collections.accountIds) {
+            if (queue.isManagedAccountForeignOwned(accountId, fusionIdentityId)) continue
             if (this.hasSourceSnapshot(accountId, attributeBag.sources)) continue
 
             const account = queue.get(accountId)
@@ -615,6 +619,7 @@ export class FusionLayers {
         skipBlendHistoryForManagedKeys?: ReadonlySet<string>,
         onBlend?: (account: Account) => void,
         onQueueScan?: (entriesExamined: number) => void,
+        fusionIdentityId?: string,
         fusionModified?: string,
         materializeSourceSnapshots: boolean = true
     ): void {
@@ -624,6 +629,7 @@ export class FusionLayers {
         onQueueScan?.(candidateIds.size)
 
         for (const id of candidateIds) {
+            if (queue.isManagedAccountForeignOwned(id, fusionIdentityId)) continue
             const account = queue.get(id)
             if (!account) continue
 
@@ -663,11 +669,7 @@ export class FusionLayers {
         if (options.refreshMapping || options.refreshDefinition || options.resetDefinition) return true
         if (options.hasEligibleAlwaysRecalculate) return true
 
-        const previousOrMissingKeys = new Set([
-            ...this.collections.previousAccountIds,
-            ...this.collections.missingAccountIds,
-        ])
-        for (const key of previousOrMissingKeys) {
+        for (const key of this.collectForeignOwnedDropCandidates()) {
             if (queue.isManagedAccountForeignOwned(key, identityId)) return true
         }
 
@@ -706,9 +708,16 @@ export class FusionLayers {
         return false
     }
 
+    private collectForeignOwnedDropCandidates(): Set<string> {
+        return new Set([
+            ...this.collections.accountIds,
+            ...this.collections.previousAccountIds,
+            ...this.collections.missingAccountIds,
+        ])
+    }
+
     private dropForeignOwnedManagedAccounts(queue: FusionRun, identityId?: string): void {
-        const candidateIds = new Set([...this.collections.previousAccountIds, ...this.collections.missingAccountIds])
-        for (const accountId of candidateIds) {
+        for (const accountId of this.collectForeignOwnedDropCandidates()) {
             if (!queue.isManagedAccountForeignOwned(accountId, identityId)) continue
             this.removeManagedAccountReference(accountId)
         }

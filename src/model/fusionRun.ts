@@ -629,14 +629,19 @@ export class FusionRun {
      * NonMatched Fusion accounts and prune-deleted inventory absence do not either.
      */
     isManagedAccountForeignOwned(accountKey: string, currentIdentityId?: string): boolean {
+        const queuedAccount = this.managedAccountsById.get(accountKey)
+        const queuedIdentityId =
+            queuedAccount && queuedAccount.uncorrelated !== true ? queuedAccount.identityId : undefined
         const inventoryIdentityId = this.managedAccountInventory.get(accountKey)?.identityId
-        if (hasValue(inventoryIdentityId) && inventoryIdentityId === currentIdentityId) {
+        const holderIdentityId = hasValue(queuedIdentityId) ? queuedIdentityId : inventoryIdentityId
+
+        if (hasValue(holderIdentityId) && holderIdentityId === currentIdentityId) {
             return false
         }
         if (
-            hasValue(inventoryIdentityId) &&
-            inventoryIdentityId !== currentIdentityId &&
-            this.fusionIdentityMapValue.has(inventoryIdentityId!)
+            hasValue(holderIdentityId) &&
+            holderIdentityId !== currentIdentityId &&
+            this.fusionIdentityMapValue.has(holderIdentityId!)
         ) {
             return true
         }

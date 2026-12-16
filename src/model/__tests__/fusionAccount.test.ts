@@ -1649,6 +1649,21 @@ describe('FusionAccount', () => {
             expect(run.managedAccountsById.has(key)).toBe(false)
         })
 
+        it('drops the link when this Fusion identity lists a key owned by another Fusion identity', () => {
+            const key = 'src-a::owned-shared'
+            const acc = persistedFusion([key], [], 'stale-id')
+            const run = new FusionRun()
+            registerFusionIdentity(run, 'current-id')
+            registerFusionIdentity(run, 'stale-id')
+            run.setManagedAccount(key, managedAccount('owned-shared', 'current-id'))
+
+            acc.addManagedAccountLayer(run)
+
+            expect(acc.accountIds).not.toContain(key)
+            expect(acc.previousAccountIdsSet.has(key)).toBe(false)
+            expect(run.managedAccountsById.has(key)).toBe(true)
+        })
+
         it('keeps this Fusion identity identity-matched key when another identity still lists it', () => {
             const key = 'src-a::owned-shared'
             const acc = persistedFusion([key], [], 'current-id')
@@ -1696,6 +1711,20 @@ describe('FusionAccount', () => {
 
             expect(acc.accountIds).toContain(key)
             expect(run.managedAccountsById.has(key)).toBe(false)
+        })
+
+        it('drops a declared account key owned by another Fusion identity without claiming it', () => {
+            const key = 'src-a::declared-foreign'
+            const acc = FusionAccount.fromIdentity({ id: 'stale-id', name: 'Stale', attributes: {} } as any)
+            const run = new FusionRun()
+            registerFusionIdentity(run, 'owner-id')
+            acc.collections.accounts.add(key)
+            run.setManagedAccount(key, managedAccount('declared-foreign', 'owner-id'))
+
+            acc.addManagedAccountLayer(run)
+
+            expect(acc.accountIds).not.toContain(key)
+            expect(run.managedAccountsById.has(key)).toBe(true)
         })
 
         it('Foreign-owned drop requires materializing remaining live accounts', () => {
