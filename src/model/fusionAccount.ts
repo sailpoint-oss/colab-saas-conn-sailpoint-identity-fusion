@@ -346,6 +346,26 @@ export class FusionAccount {
         this.layers.originIdentityInScope = inScope
     }
 
+    get linkedFusionIdentityInScope(): boolean | undefined {
+        return this.layers.linkedFusionIdentityInScope
+    }
+
+    setLinkedFusionIdentityInScope(inScope: boolean): void {
+        this.layers.linkedFusionIdentityInScope = inScope
+    }
+
+    /**
+     * ISC identity id that contributes correlation and sources only when it is in the configured identity scope.
+     */
+    get scopedContributingFusionIdentityId(): string | undefined {
+        const id = trimStr(this.identityId)
+        if (!id) return undefined
+        if (this.fromIdentity) {
+            return this.originIdentityInScope === true ? id : undefined
+        }
+        return this.linkedFusionIdentityInScope === true ? id : undefined
+    }
+
     get modified(): string | undefined {
         return this.modifiedValue
     }
@@ -508,7 +528,7 @@ export class FusionAccount {
                 this.layers.uncorrelated = v
             },
             onCorrelatedActionGranted,
-            { linkedFusionIdentityId: this.identityId }
+            { scopedContributingFusionIdentityId: this.scopedContributingFusionIdentityId }
         )
     }
 

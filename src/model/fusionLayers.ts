@@ -71,6 +71,7 @@ export class FusionLayers {
     private originSourceValue?: string
     private originAccountValue?: string
     private originIdentityInScopeValue?: boolean
+    private linkedFusionIdentityInScopeValue?: boolean
 
     constructor(
         private readonly collections: FusionCollections,
@@ -137,6 +138,13 @@ export class FusionLayers {
     }
     set originIdentityInScope(v: boolean | undefined) {
         this.originIdentityInScopeValue = v
+    }
+
+    get linkedFusionIdentityInScope(): boolean | undefined {
+        return this.linkedFusionIdentityInScopeValue
+    }
+    set linkedFusionIdentityInScope(v: boolean | undefined) {
+        this.linkedFusionIdentityInScopeValue = v
     }
 
     // ============================================================================
@@ -295,14 +303,26 @@ export class FusionLayers {
                     this.collections.statuses.remove(StatusEntitlement.Orphan)
                 }
             } else {
-                this.collections.statuses.add(StatusEntitlement.Orphan)
-                this.needsRefreshValue = false
+                const identityId = trimStr(identityInfo?.id)
+                if (identityId && this.linkedFusionIdentityInScopeValue === true) {
+                    this.collections.statuses.remove(StatusEntitlement.Orphan)
+                } else if (identityId && this.linkedFusionIdentityInScopeValue === false) {
+                    this.collections.statuses.add(StatusEntitlement.Orphan)
+                    this.needsRefreshValue = false
+                } else {
+                    this.collections.statuses.add(StatusEntitlement.Orphan)
+                    this.needsRefreshValue = false
+                }
             }
         } else {
             this.collections.statuses.remove(StatusEntitlement.Orphan)
         }
 
-        this.ensureIdentitiesSourceWhenIdentityContributes(attributeBag, identityInfo?.id)
+        this.syncIdentitiesSourceForScopeContributingIdentity(
+            workQueue,
+            attributeBag,
+            identityInfo?.id
+        )
     }
 
     // ============================================================================
@@ -358,19 +378,41 @@ export class FusionLayers {
         }
     }
 
-    private ensureIdentitiesSourceWhenIdentityContributes(
+    private syncIdentitiesSourceForScopeContributingIdentity(
+        workQueue: FusionRun,
         attributeBag: { current: Attributes },
         fusionIdentityId?: string
     ): void {
+        if (this.inScopeIdentityContributesToSources(workQueue, attributeBag, fusionIdentityId)) {
+            this.collections.sources.add(IDENTITIES_SOURCE_NAME)
+        } else {
+            this.collections.sources.remove(IDENTITIES_SOURCE_NAME)
+        }
+    }
+
+    private inScopeIdentityContributesToSources(
+        workQueue: FusionRun,
+        attributeBag: { current: Attributes },
+        fusionIdentityId?: string
+    ): boolean {
+        if (this.hasContributingAccount(workQueue.managedAccountInventory)) {
+            return false
+        }
+
+        const identityId = trimStr(fusionIdentityId)
+        if (!identityId) {
+            return false
+        }
+
         const fromIdentity = isIdentityOriginFusionAccount(
             this.originSourceValue,
             attributeBag.current,
             this.collections.statusesSet.has(StatusEntitlement.Baseline)
         )
-        const scopedIdentityContributes = Boolean(trimStr(fusionIdentityId))
-        if (fromIdentity || scopedIdentityContributes) {
-            this.collections.sources.add(IDENTITIES_SOURCE_NAME)
+        if (fromIdentity) {
+            return this.originIdentityInScopeValue === true
         }
+        return this.linkedFusionIdentityInScopeValue === true
     }
 
     // ============================================================================

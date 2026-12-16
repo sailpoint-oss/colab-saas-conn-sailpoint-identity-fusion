@@ -58,6 +58,12 @@ describe('FusionLayers', () => {
             layers.originIdentityInScope = true
             expect(layers.originIdentityInScope).toBe(true)
         })
+
+        it('read/write linkedFusionIdentityInScope', () => {
+            expect(layers.linkedFusionIdentityInScope).toBeUndefined()
+            layers.linkedFusionIdentityInScope = true
+            expect(layers.linkedFusionIdentityInScope).toBe(true)
+        })
     })
 
     describe('addIdentityLayer', () => {

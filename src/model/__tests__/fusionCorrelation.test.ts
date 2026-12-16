@@ -52,7 +52,7 @@ describe('FusionCorrelation', () => {
                     uncorrelatedFlag = v
                 },
                 undefined,
-                { linkedFusionIdentityId: 'isc-identity-1' }
+                { scopedContributingFusionIdentityId: 'isc-identity-1' }
             )
             expect(collections.actionsSet.has('correlated')).toBe(true)
             expect(collections.statusesSet.has('uncorrelated')).toBe(false)
@@ -66,7 +66,7 @@ describe('FusionCorrelation', () => {
                     uncorrelatedFlag = v
                 },
                 undefined,
-                { linkedFusionIdentityId: 'isc-identity-1' }
+                { scopedContributingFusionIdentityId: 'isc-identity-1' }
             )
             expect(collections.actionsSet.has('correlated')).toBe(false)
             expect(collections.statusesSet.has('uncorrelated')).toBe(true)

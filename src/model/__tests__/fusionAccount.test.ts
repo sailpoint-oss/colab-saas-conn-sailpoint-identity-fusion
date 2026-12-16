@@ -978,9 +978,10 @@ describe('FusionAccount', () => {
             expect(acc.collections.statuses.isOrphan()).toBe(false)
         })
 
-        it('retains Identities in sources for identity-origin accounts with no managed contributors', () => {
+        it('retains Identities in sources for in-scope identity-origin accounts with no managed contributors', () => {
             const identity: IdentityDocument = { id: 'id-1', name: 'test-identity', attributes: {} } as any
             const acc = FusionAccount.fromIdentity(identity)
+            acc.setOriginIdentityInScope(true)
             acc.collections.sources.remove(IDENTITIES_SOURCE_NAME)
 
             const run = new FusionRun()
@@ -989,7 +990,18 @@ describe('FusionAccount', () => {
             expect(acc.collections.sourcesSet.has(IDENTITIES_SOURCE_NAME)).toBe(true)
         })
 
-        it('re-asserts Identities in sources when a scoped identity remains after managed accounts drop', () => {
+        it('removes Identities from sources when identity-origin account is out of scope', () => {
+            const identity: IdentityDocument = { id: 'id-1', name: 'test-identity', attributes: {} } as any
+            const acc = FusionAccount.fromIdentity(identity)
+            acc.setOriginIdentityInScope(false)
+
+            const run = new FusionRun()
+            acc.addManagedAccountLayer(run, { pruneDeleted: true })
+
+            expect(acc.collections.sourcesSet.has(IDENTITIES_SOURCE_NAME)).toBe(false)
+        })
+
+        it('re-asserts Identities in sources when an in-scope identity remains after managed accounts drop', () => {
             const acc = FusionAccount.fromFusionAccount({
                 nativeIdentity: 'fusion-1',
                 id: 'isc-1',
@@ -1003,6 +1015,7 @@ describe('FusionAccount', () => {
                     sources: ['HR'],
                 },
             } as unknown as Account)
+            acc.setLinkedFusionIdentityInScope(true)
 
             const run = new FusionRun()
             acc.addManagedAccountLayer(run, { pruneDeleted: true })
@@ -1010,7 +1023,29 @@ describe('FusionAccount', () => {
             expect(acc.collections.sourcesSet.has(IDENTITIES_SOURCE_NAME)).toBe(true)
         })
 
-        it('grants correlated without uncorrelated when a scoped identity has no managed correlation work', () => {
+        it('does not add Identities to sources when the linked identity is out of scope', () => {
+            const acc = FusionAccount.fromFusionAccount({
+                nativeIdentity: 'fusion-1',
+                id: 'isc-1',
+                name: 'Out of Scope Identity Fusion',
+                sourceName: 'Identity Fusion NG',
+                identityId: 'id-1',
+                attributes: {
+                    originSource: 'HR',
+                    originAccount: 'src-hr::hr-1',
+                    accounts: [],
+                    sources: [IDENTITIES_SOURCE_NAME, 'HR'],
+                },
+            } as unknown as Account)
+            acc.setLinkedFusionIdentityInScope(false)
+
+            const run = new FusionRun()
+            acc.addManagedAccountLayer(run, { pruneDeleted: true })
+
+            expect(acc.collections.sourcesSet.has(IDENTITIES_SOURCE_NAME)).toBe(false)
+        })
+
+        it('grants correlated without uncorrelated when an in-scope identity has no managed correlation work', () => {
             const acc = FusionAccount.fromFusionAccount({
                 nativeIdentity: 'fusion-1',
                 id: 'isc-1',
@@ -1023,6 +1058,7 @@ describe('FusionAccount', () => {
                     accounts: [],
                 },
             } as unknown as Account)
+            acc.setLinkedFusionIdentityInScope(true)
 
             acc.updateCorrelationStatus()
 

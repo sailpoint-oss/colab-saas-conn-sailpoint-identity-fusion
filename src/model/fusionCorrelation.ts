@@ -4,8 +4,8 @@ import { StatusEntitlement } from './statusEntitlement'
 import type { FusionCollections } from './fusionCollections'
 
 export type FusionCorrelationStatusContext = {
-    /** ISC identity id when a scoped identity contributes to this Fusion account. */
-    linkedFusionIdentityId?: string
+    /** ISC identity id when an in-scope identity contributes without managed correlation work. */
+    scopedContributingFusionIdentityId?: string
 }
 
 /**
@@ -34,7 +34,7 @@ export class FusionCorrelation {
         const hadCorrelated = this.collections.hasAction(FusionAction.Correlated)
         const hasMissingAccounts = this.collections.missingAccountIds.size > 0
         const hasLinkedManagedAccounts = this.collections.accountIds.size > 0
-        const hasLinkedFusionIdentity = Boolean(trimStr(context?.linkedFusionIdentityId))
+        const hasLinkedFusionIdentity = Boolean(trimStr(context?.scopedContributingFusionIdentityId))
         const noManagedCorrelationWorkRemaining =
             !hasMissingAccounts && !hasLinkedManagedAccounts && hasLinkedFusionIdentity
         const isFullyCorrelated =

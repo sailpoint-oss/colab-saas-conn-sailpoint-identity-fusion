@@ -524,6 +524,7 @@ export class FusionService {
             mergeDecision = this.applyIdentityLayerForFusionAccount(fusionAccount)
             skipBlendHistoryForManagedKeys = skipBlendHistoryKeysForDecisionAccountId(mergeDecision?.account.id)
             await this.setOriginIdentityInScopeIfNeeded(fusionAccount, originIdentityInScope)
+            await this.setLinkedFusionIdentityInScopeIfNeeded(fusionAccount)
         })
         this.log.recordRefreshSubStep('prelude', preludeMs)
 
@@ -785,6 +786,18 @@ export class FusionService {
                       this.identities.getIdentityById(originIdentityId)
                   )
         fusionAccount.setOriginIdentityInScope(inScope)
+    }
+
+    private async setLinkedFusionIdentityInScopeIfNeeded(fusionAccount: FusionAccount): Promise<void> {
+        if (fusionAccount.fromIdentity || fusionAccount.linkedFusionIdentityInScope !== undefined) return
+
+        const identityId = trimStr(fusionAccount.identityId)
+        if (!identityId) return
+
+        const inScope = this.identities.hasIdentityInScope(identityId)
+            ? true
+            : await this.identities.isIdentityInScope(identityId)
+        fusionAccount.setLinkedFusionIdentityInScope(inScope)
     }
 
     private finalizeProcessedFusionAccount(fusionAccount: FusionAccount): void {

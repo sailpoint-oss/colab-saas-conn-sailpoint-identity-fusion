@@ -111,11 +111,6 @@ function applyOriginMetadata(
         }
     }
 
-    const linkedFusionIdentityId = trimStr(identityInfo?.id ?? getAccountStringAttribute(account, 'identityId'))
-    if (linkedFusionIdentityId) {
-        fa.collections.sources.add(IDENTITIES_SOURCE_NAME)
-    }
-
     const historyAttr = getAccountAttribute(account, FusionAttribute.History)
     if (Array.isArray(historyAttr) && historyAttr.length > 0) {
         fa.collections.historyOps.importFromArray(historyAttr)
