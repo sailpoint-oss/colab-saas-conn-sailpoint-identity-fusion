@@ -12,11 +12,10 @@ import { ServiceRegistry } from '../services/serviceRegistry'
  * @param input - SDK input containing the entitlement type to list
  */
 export const entitlementList = async (serviceRegistry: ServiceRegistry, input: StdEntitlementListInput) => {
-    ServiceRegistry.setCurrent(serviceRegistry)
     const { log, sources, entitlements, res } = serviceRegistry
 
     try {
-        log.info(`Listing entitlements for type: ${input.type}`)
+        log.detail({ type: input.type, action: 'listing entitlements' })
         const timer = log.timer()
 
         switch (input.type) {
@@ -37,3 +36,4 @@ export const entitlementList = async (serviceRegistry: ServiceRegistry, input: S
         log.crash(`Failed to list entitlements for type ${input.type}`, error)
     }
 }
+

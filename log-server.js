@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 const express = require('express')
+const rateLimit = require('express-rate-limit')
 const fs = require('fs')
 const path = require('path')
 
-const PORT = process.env.PORT || 2389
+const PORT = process.env.PORT || 3000
 const LOG_FILE = process.env.LOG_FILE || 'logs/remote-logs.txt'
 
 // ANSI color codes
@@ -29,30 +30,48 @@ const colors = {
 }
 
 // Sanitize: strip newlines/carriage returns to prevent log injection attacks
-const sanitizeLog = (message) => message.replace(/[\r\n]+/g, ' ')
+const sanitizeLog = (message) => {
+    // Convert to string to prevent bypass via arrays/objects and crash due to missing replace method
+    if (typeof message !== 'string') {
+        try {
+            message = JSON.stringify(message)
+        } catch {
+            message = String(message)
+        }
+    }
+    // Remove all ASCII control characters (except tab \x09), DEL, and Unicode line/paragraph separators
+    // eslint-disable-next-line no-control-regex
+    return message.replace(/[\x00-\x08\x0A-\x1F\x7F\u0085\u2028\u2029]+/g, ' ')
+}
 
 // Colorize log messages
 const colorizeLog = (message) => {
     // Match pattern: HH:MM:SS [LEVEL] origin: message
     // Captures spacing after ] to preserve connector's alignment padding
-    const match = message.match(/^(\d{2}:\d{2}:\d{2})\s+\[(\w+)\](\s+)(.*)$/)
+    const match = message.match(/^(\d{2}:\d{2}:\d{2})[ \t]+\[(\w+)\]([ \t]+)(\S[\s\S]*)?$/)
 
     if (match) {
-        const [, timestamp, level, spacing, rest] = match
+        const [, timestamp, level, spacing, rest = ''] = match
         const levelUpper = level.toUpperCase()
         const levelColor = colors[level.toLowerCase()] || colors.white
 
         // Check if rest starts with [operation] pattern (bright cyan)
-        const operationMatch = rest.match(/^(\[[^\]]+\])(.*)$/)
-        if (operationMatch) {
-            const [, operation, remainder] = operationMatch
-            return `${colors.dim}${timestamp}${colors.reset} ${levelColor}[${levelUpper}]${colors.reset}${spacing}${colors.cyan}${colors.bright}${operation}${colors.reset}${remainder}`
+        if (rest.startsWith('[')) {
+            const closeBracket = rest.indexOf(']')
+            if (closeBracket > 1) {
+                const operation = rest.slice(0, closeBracket + 1)
+                const remainder = rest.slice(closeBracket + 1)
+                return `${colors.dim}${timestamp}${colors.reset} ${levelColor}[${levelUpper}]${colors.reset}${spacing}${colors.cyan}${colors.bright}${operation}${colors.reset}${remainder}`
+            }
         }
 
         // Check if rest starts with Service>method pattern (blue)
-        const serviceMatch = rest.match(/^([^:]+>[^:]+)(.*)$/)
-        if (serviceMatch) {
-            const [, service, remainder] = serviceMatch
+        const colonIdx = rest.indexOf(':')
+        const prefix = colonIdx === -1 ? rest : rest.slice(0, colonIdx)
+        const arrowIdx = prefix.indexOf('>')
+        if (arrowIdx > 0 && arrowIdx < prefix.length - 1) {
+            const service = prefix
+            const remainder = colonIdx === -1 ? '' : rest.slice(colonIdx)
             return `${colors.dim}${timestamp}${colors.reset} ${levelColor}[${levelUpper}]${colors.reset}${spacing}${colors.blue}${service}${colors.reset}${remainder}`
         }
 
@@ -66,17 +85,22 @@ const colorizeLog = (message) => {
 
 const app = express()
 
+app.use(
+    rateLimit({
+        windowMs: 60 * 1000,
+        limit: 1000,
+        standardHeaders: true,
+        legacyHeaders: false,
+    })
+)
+
 // Middleware to parse different body types
 // Order matters: more specific types first
 app.use(express.json({ limit: '10mb', type: 'application/json' }))
 app.use(express.text({ limit: '10mb', type: 'text/plain' }))
 app.use(express.text({ limit: '10mb', type: '*/*' })) // Catch-all for other text types
 
-// Helper to get short timestamp (HH:MM:SS)
-const getShortTimestamp = () => {
-    const now = new Date()
-    return now.toTimeString().split(' ')[0] // HH:MM:SS
-}
+
 
 // Health check endpoint - only for GET requests
 app.get('/', (req, res) => {

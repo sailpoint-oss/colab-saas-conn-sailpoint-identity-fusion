@@ -1,8 +1,9 @@
 import { ConnectorError, StdAccountReadInput } from '@sailpoint/connector-sdk'
 import { ServiceRegistry } from '../services/serviceRegistry'
 import { rebuildFusionAccount } from './helpers/rebuildFusionAccount'
+import { refreshBlankUniqueAttributes } from './helpers/refreshBlankUniqueAttributes'
 import { assert } from '../utils/assert'
-import { ATTR_OPS_REFRESH } from '../services/attributeService/types'
+import { ATTR_OPS_REFRESH } from '../services/definitionService/types'
 
 /**
  * Account read operation - Reads a single fusion account by identity.
@@ -13,33 +14,45 @@ import { ATTR_OPS_REFRESH } from '../services/attributeService/types'
  * Processing Flow:
  * 1. SETUP: Load sources and schema
  * 2. REBUILD: Reconstruct the fusion account with refreshed attributes
- * 3. OUTPUT: Generate and return the ISC account representation
+ * 3. UNIQUE: Calculate blank unique attributes without resetting populated values
+ * 4. OUTPUT: Generate and return the ISC account representation
  *
  * @param serviceRegistry - Service registry providing access to all connector services
  * @param input - SDK input containing the account identity to read
  */
 export const accountRead = async (serviceRegistry: ServiceRegistry, input: StdAccountReadInput) => {
-    ServiceRegistry.setCurrent(serviceRegistry)
-    const { log, fusion, schemas, sources, res } = serviceRegistry
+    const { log, fusion, schemas, sources, definition, res, identities } = serviceRegistry
 
     try {
-        log.info(`Reading account: ${input.identity}`)
+        log.detail({ identity: input.identity, action: 'reading account' })
         assert(input.identity, 'Account identity is required')
         const timer = log.timer()
 
+        log.stepStart('load-sources-schema')
         await sources.fetchAllSources()
         await schemas.setFusionAccountSchema(input.schema)
-        timer.phase('Step 1: Loading sources and schema')
+        log.stepEnd('load-sources-schema')
 
-        const fusionAccount = await rebuildFusionAccount(input.identity, ATTR_OPS_REFRESH, serviceRegistry)
+        log.stepStart('rebuild-fusion-account')
+        const fusionAccount = await rebuildFusionAccount(input.identity, ATTR_OPS_REFRESH, {
+            fusion,
+            identities,
+            sources,
+            log,
+        }, true)
         assert(fusionAccount, `Fusion account not found for identity: ${input.identity}`)
-        log.debug(`Found fusion account: ${fusionAccount.name || fusionAccount.nativeIdentity}`)
-        timer.phase('Step 2: Rebuilding fusion account with fresh attributes')
+        log.debug(`Found fusion account: ${fusionAccount.name || fusionAccount.managedKey}`)
+        log.stepEnd('rebuild-fusion-account')
 
+        log.stepStart('refresh-unique-attributes')
+        await refreshBlankUniqueAttributes(fusionAccount, { definition, sources, log }, true)
+        log.stepEnd('refresh-unique-attributes')
+
+        log.stepStart('generate-account')
         await fusion.normalizePendingFormStateForOutput()
         const iscAccount = await fusion.getISCAccount(fusionAccount)
         assert(iscAccount, 'Failed to generate ISC account from fusion account')
-        timer.phase('Step 3: Generating ISC account')
+        log.stepEnd('generate-account')
 
         res.send(iscAccount)
         timer.end(`✓ Account read completed for ${input.identity}`)
@@ -48,3 +61,4 @@ export const accountRead = async (serviceRegistry: ServiceRegistry, input: StdAc
         log.crash(`Failed to read account ${input.identity}`, error)
     }
 }
+

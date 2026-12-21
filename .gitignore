@@ -8,8 +8,6 @@
 .cursor/
 .history/
 .idea/
-.cline/
-.claude/
 *.iml
 cursor_settings_backup.json
 
@@ -18,6 +16,9 @@ node_modules/
 
 # Build artifacts
 dist/
+customizers/records/data/
+customizers/records/records/*.csv
+customizers/records/records-full/
 coverage/
 reports/
 exportedObjects/
@@ -27,16 +28,31 @@ site/
 
 # Test artifacts
 test/
-test-data/recordings
+test-data/
+recordings/
 
 # Local configs
 input.json
 config.json
+customizers/records/internal-record-configuration.json
 .sentryclirc
 .httpyac.json
 .env*
 .venv/
-tools.yaml
+docs/LICENSE.txt
+docs/CHANGELOG.md
+docs/configuration/
 
 # Logs
 logs/
+
+# Recordings (generated test baselines from record mode)
+test-data/recordings/
+
+tools.yaml
+.worktrees/
+.superpowers/
+
+
+.scratch/
+*.log

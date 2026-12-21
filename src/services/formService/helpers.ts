@@ -1,16 +1,60 @@
 import { FusionAccount } from '../../model/account'
-import { IdentityDocument, OwnerDto } from 'sailpoint-api-client'
+import { FusionDecision } from '../../model/form'
+import { AccountV2025 as Account, IdentityDocument, OwnerDto } from 'sailpoint-api-client'
 import { logger } from '@sailpoint/connector-sdk'
 import { SourceService } from '../sourceService'
 import { assert } from '../../utils/assert'
-import { FusionMatch, MatchCandidateType } from '../scoringService/types'
+import { getManagedAccountKeyFromAccount } from '../../model/managedAccountKey'
+import { isReportableIscAccountId } from '../fusionService/reportAccountResolver'
+import { getFusionReportAccountLabel } from '../fusionService/helpers'
+import { compareMatchesForForm } from '../matchingService/matchingHelpers'
 import { Candidate } from './types'
 import { internalConfig } from '../../data/config'
-import { trimStr } from '../../utils/safeRead'
+import { SourceType } from '../../model/config'
+import { readString, trimStr } from '../../utils/safeRead'
 
 // ============================================================================
 // Helper Functions
 // ============================================================================
+
+/**
+ * Builds a synthetic fusion decision when all attribute scores are 100 (exact match),
+ * skipping manual review (automatic merge into the selected identity).
+ *
+ * @param fusionAccount - The fusion account being merged
+ * @param account - The managed account
+ * @param identityId - The target identity ID
+ * @param sourceType - Managed source type (drives report stats and decision processing)
+ * @returns Synthetic FusionDecision for automatic merge
+ */
+export function createAutomaticMergeDecision(
+    fusionAccount: FusionAccount,
+    account: Account,
+    identityId: string,
+    sourceType: SourceType
+): FusionDecision {
+    const accountKey = getManagedAccountKeyFromAccount(account)
+    assert(accountKey, 'Managed account missing composite key for automatic merge decision')
+    const iscAccountId = [trimStr(fusionAccount.iscAccountId), trimStr(account.id)].find(isReportableIscAccountId)
+    return {
+        submitter: { id: 'system', email: '', name: 'System (automatic merge)' },
+        account: {
+            id: accountKey,
+            ...(iscAccountId ? { iscAccountId } : {}),
+            name: fusionAccount.name ?? account.name ?? '',
+            ...(account.isMachine === true || fusionAccount.isMachine === true ? { isMachine: true } : {}),
+            sourceName: fusionAccount.sourceName,
+            sourceId: readString(account, 'sourceId'),
+            nativeIdentity: account.nativeIdentity ?? undefined,
+        },
+        newIdentity: false,
+        identityId,
+        comments: 'Automatically merged: combined score met or exceeded threshold',
+        finished: true,
+        automaticMerge: true,
+        sourceType,
+    }
+}
 
 /**
  * Primary line of the identities SEARCH_V2 SELECT (`label: 'attributes.displayName'` in formBuilder).
@@ -44,40 +88,27 @@ export const resolveIdentitiesSelectLabel = (
 }
 
 /**
- * Sort key for ranking match candidates on review forms: combined match score when present,
- * otherwise the best non-skipped rule score.
+ * Candidate label for review forms and emails: prefer attributes/search displayName, then
+ * {@link FusionMatch.identityName} from scoring (same chain as dry-run reports).
  */
-const rankScoreForMatch = (match: FusionMatch): number => {
-    const combined = match.scores?.find(
-        (s) =>
-            s.algorithm === 'weighted-mean' ||
-            s.attribute === 'Combined score' ||
-            s.attribute === 'Combined match score'
-    )
-    if (combined) return combined.score
-    const scored = match.scores?.filter((s) => !s.skipped) ?? []
-    if (scored.length === 0) return 0
-    return Math.max(...scored.map((s) => s.score))
-}
-
-const compareMatchesForForm = (a: FusionMatch, b: FusionMatch): number => {
-    const delta = rankScoreForMatch(b) - rankScoreForMatch(a)
-    if (delta !== 0) return delta
-    const ida = String(a.fusionIdentity?.identityId ?? a.identityId ?? '')
-    const idb = String(b.fusionIdentity?.identityId ?? b.identityId ?? '')
-    return ida.localeCompare(idb)
-}
-
-/** Matches counted toward the review-form cap (excludes deferred same-run peer candidates). */
-export const countIdentityBackedFusionMatches = (matches: readonly FusionMatch[] | undefined): number => {
-    if (!matches) return 0
-    let n = 0
-    for (const m of matches) {
-        if ((m.candidateType ?? MatchCandidateType.Identity) === MatchCandidateType.Identity) {
-            n += 1
-        }
+export const resolveCandidateDisplayName = (
+    match: { identityName?: string; fusionIdentity?: FusionAccount },
+    fusionAttributes: Record<string, any>,
+    identityId: string
+): string => {
+    const fi = match.fusionIdentity
+    if (fi) {
+        const fromFusionAccount = trimStr(getFusionReportAccountLabel(fi))
+        if (fromFusionAccount && fromFusionAccount !== identityId) return fromFusionAccount
     }
-    return n
+
+    const fromAttrs = resolveIdentitiesSelectLabel(fusionAttributes, identityId)
+    if (fromAttrs !== identityId) return fromAttrs
+
+    const fromMatch = trimStr(match.identityName)
+    if (fromMatch && fromMatch !== identityId) return fromMatch
+
+    return fromAttrs
 }
 
 /**
@@ -95,29 +126,46 @@ export const buildCandidateList = (fusionAccount: FusionAccount, maxCandidates: 
     const ordered = [...fusionAccount.fusionMatches].sort(compareMatchesForForm).slice(0, maxCandidates)
 
     return ordered.map((match) => {
-        assert(match.fusionIdentity, 'Fusion identity is required in match')
-        assert(match.fusionIdentity.identityId, 'Fusion identity ID is required')
-        const attrs: Record<string, any> = match.fusionIdentity.attributes || {}
-        const id = match.fusionIdentity.identityId
+        const id = match.identityId || match.fusionIdentity?.identityId
+        assert(id, 'Candidate identity ID is required in match')
+        assert(
+            match.attributes || match.fusionIdentity?.attributes,
+            'Candidate attributes or fusion identity are required in match'
+        )
+        const attrs: Record<string, any> = match.attributes || match.fusionIdentity?.attributes || {}
         return {
             id,
-            name: resolveIdentitiesSelectLabel(attrs, id),
+            name: resolveCandidateDisplayName(match, attrs, id),
             attributes: attrs,
             scores: match.scores || [],
         }
     })
 }
 
+export type BuildFormNameOptions = {
+    enableLocalization?: boolean
+    locale?: string
+}
+
 /**
  * Build form name from fusion account with a stable account identifier suffix
  * to avoid collisions when multiple accounts share the same display name/source.
+ * When localization is enabled, appends `[locale]` so each language gets its own
+ * form definition built with literal translated labels (never reuses an English definition).
  */
-export const buildFormName = (fusionAccount: FusionAccount, fusionFormNamePattern: string): string => {
+export const buildFormName = (
+    fusionAccount: FusionAccount,
+    fusionFormNamePattern: string,
+    options?: BuildFormNameOptions
+): string => {
     const accountName = fusionAccount.name || fusionAccount.displayName || 'Unknown'
     const source = `[${fusionAccount.sourceName}]`
-    const accountIdentifier =
-        trimStr(fusionAccount.nativeIdentity) || trimStr(fusionAccount.managedAccountId) || 'unknown'
-    return `${fusionFormNamePattern} - ${accountName} ${source} (${accountIdentifier})`
+    const accountIdentifier = trimStr(fusionAccount.managedKey) || trimStr(fusionAccount.managedAccountId) || 'unknown'
+    const base = `${fusionFormNamePattern} - ${accountName} ${source} (${accountIdentifier})`
+    if (options?.enableLocalization && options.locale) {
+        return `${base} [${options.locale}]`
+    }
+    return base
 }
 
 /**

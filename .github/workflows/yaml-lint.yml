@@ -1,34 +1,36 @@
 name: YAML Lint Check
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/**.yml'
-  pull_request:
-    paths:
-      - '.github/workflows/**.yml'
-    types: [opened, synchronize, reopened]
+    push:
+        branches: [main]
+        paths:
+            - '.github/workflows/**.yml'
+    pull_request:
+        branches-ignore: ['2.2.0/preview', '2.1/fixes']
+        paths:
+            - '.github/workflows/**.yml'
+        types: [opened, synchronize, reopened]
 
 jobs:
-  yaml-lint:
-    name: Lint YAML files
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
+    yaml-lint:
+        name: Lint YAML files
+        runs-on: ubuntu-latest
+        steps:
+            - name: Checkout code
+              uses: actions/checkout@v4
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
+            - name: Set up Python
+              uses: actions/setup-python@v5
+              with:
+                  python-version: '3.12'
 
-      - name: Install yamllint
-        run: pip install yamllint
+            - name: Install yamllint
+              run: pip install yamllint
 
-      - name: Lint YAML files
-        run: |
-          for f in .github/workflows/*.yml; do
-            echo "Linting $f"
-            yamllint -d "{extends: relaxed, rules: {new-line-at-end-of-file: disable}}" "$f" 2>&1 || { echo "FAILED: $f"; exit 1; }
-          done
+            - name: Lint YAML files
+              run: |
+                  for f in .github/workflows/*.yml; do
+                    echo "Linting $f"
+                    yamllint -d "{extends: relaxed, rules: {new-line-at-end-of-file: disable}}" "$f" 2>&1 || { echo "FAILED: $f"; exit 1; }
+                  done
+

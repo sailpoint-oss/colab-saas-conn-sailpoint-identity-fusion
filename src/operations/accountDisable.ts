@@ -1,8 +1,9 @@
 import { ConnectorError, StdAccountDisableInput } from '@sailpoint/connector-sdk'
 import { ServiceRegistry } from '../services/serviceRegistry'
 import { rebuildFusionAccount } from './helpers/rebuildFusionAccount'
+import { refreshBlankUniqueAttributes } from './helpers/refreshBlankUniqueAttributes'
 import { assert } from '../utils/assert'
-import { ATTR_OPS_REFRESH } from '../services/attributeService/types'
+import { ATTR_OPS_REFRESH } from '../services/definitionService/types'
 
 /**
  * Account disable operation - Disables a fusion account.
@@ -15,37 +16,50 @@ import { ATTR_OPS_REFRESH } from '../services/attributeService/types'
  * Processing Flow:
  * 1. SETUP: Load sources and schema
  * 2. REBUILD: Reconstruct the fusion account with refreshed mapped and generated attributes
- * 3. DISABLE: Mark the fusion account as disabled
- * 4. OUTPUT: Generate and return the updated ISC account representation
+ * 3. UNIQUE: Calculate blank unique attributes without resetting populated values
+ * 4. DISABLE: Mark the fusion account as disabled
+ * 5. OUTPUT: Generate and return the updated ISC account representation
  *
  * @param serviceRegistry - Service registry providing access to all connector services
  * @param input - SDK input containing the account identity to disable
  */
 export const accountDisable = async (serviceRegistry: ServiceRegistry, input: StdAccountDisableInput) => {
-    ServiceRegistry.setCurrent(serviceRegistry)
-    const { log, fusion, sources, schemas, res } = serviceRegistry
+    const { log, fusion, sources, schemas, definition, res, identities } = serviceRegistry
 
     try {
-        log.info(`Disabling account: ${input.identity}`)
+        log.detail({ identity: input.identity, action: 'disabling account' })
         assert(input.identity, 'Account identity is required')
         const timer = log.timer()
 
+        log.stepStart('load-sources-schema')
         await sources.fetchAllSources()
         await schemas.setFusionAccountSchema(input.schema)
-        timer.phase('Step 1: Loading sources and schema')
+        log.stepEnd('load-sources-schema')
 
-        const fusionAccount = await rebuildFusionAccount(input.identity, ATTR_OPS_REFRESH, serviceRegistry)
+        log.stepStart('rebuild-fusion-account')
+        const fusionAccount = await rebuildFusionAccount(input.identity, ATTR_OPS_REFRESH, {
+            fusion,
+            identities,
+            sources,
+            log,
+        })
         assert(fusionAccount, `Fusion account not found for identity: ${input.identity}`)
-        log.debug(`Found fusion account: ${fusionAccount.name || fusionAccount.nativeIdentity}`)
-        timer.phase('Step 2: Rebuilding fusion account with fresh attributes')
+        log.debug(`Found fusion account: ${fusionAccount.name || fusionAccount.managedKey}`)
+        log.stepEnd('rebuild-fusion-account')
 
+        log.stepStart('refresh-unique-attributes')
+        await refreshBlankUniqueAttributes(fusionAccount, { definition, sources, log }, false)
+        log.stepEnd('refresh-unique-attributes')
+
+        log.stepStart('disable-fusion-account')
         fusionAccount.disable()
-        timer.phase('Step 3: Disabling fusion account')
+        log.stepEnd('disable-fusion-account')
 
+        log.stepStart('generate-account')
         await fusion.normalizePendingFormStateForOutput()
         const iscAccount = await fusion.getISCAccount(fusionAccount)
         assert(iscAccount, 'Failed to generate ISC account from fusion account')
-        timer.phase('Step 4: Generating ISC account')
+        log.stepEnd('generate-account')
 
         res.send(iscAccount)
         timer.end(`✓ Account disable completed for ${input.identity}`)

@@ -11,29 +11,35 @@ import { ServiceRegistry } from '../services/serviceRegistry'
  * @param _input - Unused input parameter (required by SDK interface)
  */
 export const testConnection = async (serviceRegistry: ServiceRegistry, _input: any) => {
-    ServiceRegistry.setCurrent(serviceRegistry)
-    const { log, sources, schemas, messaging, config, res } = serviceRegistry
+    const { log, sources, schemas, workflows, res } = serviceRegistry
 
     try {
-        log.info('Testing connection')
-        const timer = log.timer()
+        log.detail({ action: 'testing connection' })
 
-        // Verify access to the Fusion source and that configured managed sources exist
+        log.stepStart('verify-sources')
         await sources.fetchAllSources()
-        timer.phase('Verified Fusion source and managed sources')
+        log.stepEnd('verify-sources')
 
+        log.stepStart('validate-jmespath')
         sources.validateAccountJmespathFilters()
-        timer.phase('Validated Accounts JMESPath filters')
+        log.stepEnd('validate-jmespath')
 
-        const delayedAggregationSources = config.sources.filter((sc) => sc.aggregationMode === 'delayed')
-        if (delayedAggregationSources.length > 0) {
-            await messaging.fetchDelayedAggregationSender()
-            log.info(`Delayed aggregation workflow validated for ${delayedAggregationSources.length} source(s)`)
-            timer.phase('Validated delayed aggregation workflow')
+        if (sources.isEmailWorkflowConfigured()) {
+            log.stepStart('validate-email-workflow')
+            await workflows.fetchSender()
+            log.stepEnd('validate-email-workflow')
         }
 
-        const reverseCorrelationSources = config.sources.filter((sc) => sc.correlationMode === 'reverse')
+        const delayedAggregationSources = sources.delayedAggregationSources
+        if (delayedAggregationSources.length > 0) {
+            log.stepStart('validate-delayed-aggregation-workflow')
+            await workflows.fetchDelayedAggregationSender()
+            log.stepEnd('validate-delayed-aggregation-workflow', { sources: delayedAggregationSources.length })
+        }
+
+        const reverseCorrelationSources = sources.reverseCorrelationSources
         if (reverseCorrelationSources.length > 0) {
+            log.stepStart('validate-reverse-correlation')
             const schemaAttrNames = await schemas.getManagedSourceSchemaAttributeNames()
             for (const sc of reverseCorrelationSources) {
                 try {
@@ -47,12 +53,10 @@ export const testConnection = async (serviceRegistry: ServiceRegistry, _input: a
                     throw error
                 }
             }
-            log.info(`Reverse correlation setup validated for ${reverseCorrelationSources.length} source(s)`)
-            timer.phase('Validated reverse correlation setup')
+            log.stepEnd('validate-reverse-correlation', { sources: reverseCorrelationSources.length })
         }
 
         res.send({})
-        timer.end('✓ Test connection completed')
     } catch (error) {
         if (error instanceof ConnectorError) throw error
         log.crash('Failed to test connection', error)

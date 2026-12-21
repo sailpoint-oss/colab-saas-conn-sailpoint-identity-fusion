@@ -1,81 +1,83 @@
 {
     "name": "identity-fusion",
-    "version": "2.1.9",
+    "version": "2.2.0",
     "main": "dist/index.js",
     "scripts": {
-        "clean": "shx rm -rf ./dist",
+        "clean": "node scripts/clean-dist.cjs",
         "prebuild": "npm run clean && node scripts/sync-connector-spec-initial-values.cjs",
         "build": "npx ncc build ./src/index.ts -o ./dist -m -C",
         "docs:install": "node scripts/docs-venv.cjs install",
         "docs:prepare": "node scripts/prepare-docs.cjs",
-        "docs:sync-home": "node scripts/sync-docs-home.cjs",
         "docs:build": "npm run docs:prepare && node scripts/docs-venv.cjs build",
         "docs:serve": "npm run docs:prepare && node scripts/docs-venv.cjs serve",
-        "start": "spcx run dist/index.js $PORT",
-        "predebug": "shx mkdir -p dist/services/attributeService && shx cp src/services/attributeService/velocityPrototypeGuard.cjs dist/services/attributeService/velocityPrototypeGuard.cjs",
-        "debug": "spcx run dist/index.js",
-        "proxy": "concurrently \"cross-env spcx run dist/index.js\" \"wait-on tcp:3000 && npx tmole 3000\"",
+        "pat-scopes:recommend": "node scripts/recommend-pat-scopes.cjs",
+        "start": "npm run debug",
+        "debug": "node scripts/proxy-server.cjs dist/index.js",
+        "debug:messages": "mkdir -p logs && LOG_FILE=logs/debug-messages-$(date +%Y%m%d).log node scripts/debug-messages.cjs",
+        "proxy": "concurrently \"cross-env node scripts/proxy-server.cjs dist/index.js\" \"wait-on tcp:3000 && npx tmole 3000\"",
         "log-server": "mkdir -p logs && LOG_FILE=logs/remote-logs-$(date +%Y%m%d).log node log-server.js 2>&1 | grep -v '\\[200 OK\\]\\|\\[201\\|\\[204\\|\\[404\\|\\[500'",
         "remote-log-server": "mkdir -p logs && LOG_FILE=logs/remote-logs-$(date +%Y%m%d).log concurrently --raw \"node log-server.js\" \"wait-on tcp:2389 && npx tmole 2389 2>&1 | grep -v '\\[200 OK\\]\\|\\[201\\|\\[204\\|\\[404\\|\\[500'\"",
         "tmole": "npx tmole 3000",
         "dev": "cross-env NODE_OPTIONS=--enable-source-maps spcx run dist/index.js",
-        "lint": "npx eslint .",
-        "lint:docs-code": "npx eslint \"src/**/*.{ts,js,mjs,cjs}\"",
+        "record": "node scripts/record-scenario.js",
+        "finalize": "node scripts/finalize-chain.js",
+        "replay": "node scripts/replay-scenario.js",
+        "test-recording": "node scripts/test-recording.js",
+        "refresh-recording-reports": "node scripts/refresh-scenario-reports.js",
+        "lint": "npx eslint . && node scripts/check-connector-spec-help.cjs && node scripts/check-changelog-version.cjs && npx knip",
         "lint:markdown": "npx markdownlint \"README.md\" \"docs/**/*.md\"",
-        "ci:refactor-review": "node scripts/ci-eslint-changed.cjs",
-        "ci:docs-code-review": "node scripts/ci-eslint-changed.cjs",
-        "ci:docs-review": "node scripts/ci-markdown-changed.cjs && npm run docs:prepare && (python3 -m pip install --user -r requirements-docs.txt || true) && python3 -m mkdocs build && node scripts/ci-check-readme-changelog.cjs",
+        "lint:docs-guides": "node scripts/check-use-guide-structure.cjs",
+        "ci:eslint-changed": "node scripts/ci-eslint-changed.cjs",
+        "ci:quality": "npm run typecheck && npm test && npm run lint && npm run build",
+        "ci:docs-review": "node scripts/ci-markdown-changed.cjs && node scripts/check-lean-ctx-docs.cjs && node scripts/check-use-guide-structure.cjs && npm run docs:prepare && python3 -m mkdocs build && node scripts/ci-check-readme-changelog.cjs",
         "prettier": "npx prettier --write .",
         "prepack-zip": "npm ci && npm run build",
-        "pack-zip": "spcx package",
-        "test": "jest --passWithNoTests --maxWorkers=50%"
+        "pack-zip": "node scripts/pack-connector-zip.cjs",
+        "build:stamp": "node scripts/connector-build-stamp.cjs --print",
+        "test": "vitest run",
+        "test:watch": "vitest",
+        "test:coverage": "vitest run --coverage",
+        "test:scenario": "vitest run --config vitest.scenario.config.ts",
+        "typecheck": "tsc && tsc -p customizers/records/tsconfig.json --noEmit",
+        "typecheck:tests": "tsc -p tsconfig.test.json"
+    },
+    "engines": {
+        "node": "^24.0.0"
     },
     "private": true,
     "dependencies": {
-        "@sailpoint/connector-sdk": "1.2.1",
+        "@sailpoint/connector-sdk": "1.2.7",
+        "axios": "^1.15.2",
         "axios-retry": "^4.5.0",
         "double-metaphone": "^2.0.1",
-        "handlebars": "^4.7.8",
+        "handlebars": "^4.7.9",
         "jmespath": "^0.16.0",
         "libphonenumber-js": "^1.12.42",
         "parse-address-string": "^0.0.3",
-        "sailpoint-api-client": "1.8.29",
+        "sailpoint-api-client": "1.8.69",
         "transliteration": "^2.6.1",
-        "uuid": "^14.0.1",
-        "velocityjs": "^2.0.6"
+        "velocityjs": "^2.1.6"
     },
     "devDependencies": {
-        "@babel/core": "^7.28.6",
-        "@babel/preset-env": "^7.29.2",
         "@eslint/js": "^10.0.1",
-        "@types/jest": "^30.0.0",
         "@types/jmespath": "^0.15.2",
-        "@types/node": "^25.6.0",
-        "@types/uuid": "^10.0.0",
-        "@vercel/ncc": "^0.38.1",
-        "babel-jest": "^30.3.0",
-        "concurrently": "^10.0.3",
+        "@types/node": "^24.13.3",
+        "@vercel/ncc": "^0.38.4",
+        "@vitest/coverage-v8": "^4.1.12",
+        "concurrently": "^9.2.1",
         "cross-env": "^10.1.0",
-        "dotenv": "^17.4.2",
-        "eslint": "^10.2.1",
+        "eslint": "^10.3.0",
         "eslint-plugin-jsdoc": "^62.9.0",
         "express": "^5.2.1",
-        "gensync": "^1.0.0-beta.2",
-        "globals": "^17.5.0",
-        "jest": "^30.3.0",
+        "express-rate-limit": "^8.7.6",
+        "globals": "^17.6.0",
+        "knip": "^6.23.0",
         "markdownlint-cli": "^0.49.0",
         "prettier": "^3.8.3",
-        "shx": "^0.4.0",
-        "ts-jest": "^29.4.9",
         "typescript": "~5.5.4",
-        "typescript-eslint": "^8.59.1",
+        "typescript-eslint": "^8.59.2",
+        "vitest": "^4.1.12",
         "wait-on": "^9.0.5"
-    },
-    "overrides": {
-        "@istanbuljs/load-nyc-config": {
-            "js-yaml": "^4.2.0"
-        },
-        "form-data": "^4.0.6"
     },
     "prettier": {
         "printWidth": 120,
@@ -84,9 +86,39 @@
         "semi": false,
         "singleQuote": true
     },
+    "knip": {
+        "entry": [
+            "scripts/**/*.{cjs,js}",
+            "customizers/records/scripts/**/*.mts"
+        ],
+        "project": [
+            "src/**/*.ts"
+        ],
+        "vitest": {
+            "config": [
+                "vitest.config.ts",
+                "vitest.scenario.config.ts"
+            ]
+        },
+        "ignoreBinaries": [
+            "mount"
+        ],
+        "rules": {
+            "duplicates": "off"
+        }
+    },
     "allowScripts": {
-        "@fission-ai/openspec": true,
-        "fsevents@2.3.3": true,
-        "unrs-resolver@1.12.2": true
+        "fsevents": true
+    },
+    "overrides": {
+        "js-yaml": "^4.3.2",
+        "brace-expansion": "^5.0.9",
+        "glob": "^14.0.4",
+        "readdir-glob": "^3.0.0",
+        "qs": "^6.17.1",
+        "joi": "^18.3.2",
+        "smol-toml": "^1.7.1",
+        "zod": "^4.6.7",
+        "ip-address": "^10.3.1"
     }
 }

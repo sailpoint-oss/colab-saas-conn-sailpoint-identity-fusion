@@ -4,15 +4,16 @@ import {
     setAttributeValue,
     isValidAttributeValue,
     toLowerFirstChar,
-    toUpperFirstChar,
     capitalizeFirst,
     mergeAttributes,
     copyAttributes,
     extractString,
     extractStringOrDefault,
     extractBoolean,
+    rawLooksEnabled,
     extractNumber,
     extractArray,
+    extractObjectIdentifierValue,
     toSetFromAttribute,
     normalizeActionTokens,
     getDisplayName,
@@ -117,13 +118,13 @@ describe('attributes', () => {
         })
     })
 
-    describe('toUpperFirstChar / capitalizeFirst', () => {
+    describe('capitalizeFirst', () => {
         it('should uppercase first character', () => {
-            expect(toUpperFirstChar('hello')).toBe('Hello')
+            expect(capitalizeFirst('hello')).toBe('Hello')
         })
 
         it('should handle empty and null', () => {
-            expect(toUpperFirstChar('')).toBe('')
+            expect(capitalizeFirst('')).toBe('')
             expect(capitalizeFirst('test')).toBe('Test')
         })
     })
@@ -189,8 +190,31 @@ describe('attributes', () => {
             expect(extractBoolean({ flag: 'false' }, 'flag')).toBe(false)
         })
 
+        it('should handle common ISC toggle string variants', () => {
+            expect(extractBoolean({ flag: 'True' }, 'flag')).toBe(true)
+            expect(extractBoolean({ flag: 'on' }, 'flag')).toBe(true)
+            expect(extractBoolean({ flag: 'ON' }, 'flag')).toBe(true)
+            expect(extractBoolean({ flag: 'off' }, 'flag')).toBe(false)
+        })
+
         it('should return undefined for invalid', () => {
-            expect(extractBoolean({ flag: 'yes' }, 'flag')).toBeUndefined()
+            expect(extractBoolean({ flag: 'maybe' }, 'flag')).toBeUndefined()
+        })
+    })
+
+    describe('rawLooksEnabled', () => {
+        it('detects truthy raw toggle shapes', () => {
+            expect(rawLooksEnabled(true)).toBe(true)
+            expect(rawLooksEnabled(1)).toBe(true)
+            expect(rawLooksEnabled('on')).toBe(true)
+            expect(rawLooksEnabled('yes')).toBe(true)
+        })
+
+        it('returns false for absent or disabled values', () => {
+            expect(rawLooksEnabled(false)).toBe(false)
+            expect(rawLooksEnabled(0)).toBe(false)
+            expect(rawLooksEnabled(undefined)).toBe(false)
+            expect(rawLooksEnabled('off')).toBe(false)
         })
     })
 
@@ -219,6 +243,18 @@ describe('attributes', () => {
         })
     })
 
+    describe('extractObjectIdentifierValue', () => {
+        it('prefers id over value over name', () => {
+            expect(extractObjectIdentifierValue({ id: 'i', value: 'v', name: 'n' })).toBe('i')
+            expect(extractObjectIdentifierValue({ value: 'v', name: 'n' })).toBe('v')
+            expect(extractObjectIdentifierValue({ name: 'n' })).toBe('n')
+        })
+
+        it('returns undefined when no identifier is present', () => {
+            expect(extractObjectIdentifierValue({})).toBeUndefined()
+        })
+    })
+
     describe('toSetFromAttribute', () => {
         it('should convert array to Set', () => {
             const set = toSetFromAttribute({ tags: ['a', 'b', 'c'] }, 'tags')
@@ -232,6 +268,11 @@ describe('attributes', () => {
         it('should return empty Set for null attributes', () => {
             expect(toSetFromAttribute(null, 'tags')).toEqual(new Set())
         })
+
+        it('normalizes object references using the identifier fallback', () => {
+            const set = toSetFromAttribute({ tags: [{ id: 'a' }, { value: 'b' }, { name: 'c' }] }, 'tags')
+            expect([...set]).toEqual(['a', 'b', 'c'])
+        })
     })
 
     describe('normalizeActionTokens', () => {
@@ -243,6 +284,7 @@ describe('attributes', () => {
             expect(normalizeActionTokens(['fusion', 'report:x'])).toEqual(['fusion', 'report:x'])
             expect(normalizeActionTokens([{ id: 'correlated' }])).toEqual(['correlated'])
             expect(normalizeActionTokens({ id: 'report' })).toEqual(['report'])
+            expect(normalizeActionTokens({ name: 'fusion' })).toEqual(['fusion'])
         })
 
         it('returns empty list for null, empty string, or unrecognizable values', () => {

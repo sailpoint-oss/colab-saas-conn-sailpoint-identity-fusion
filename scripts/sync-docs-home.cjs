@@ -1,11 +1,4 @@
-const fs = require('fs')
-const path = require('path')
+#!/usr/bin/env node
 
-const rootReadmePath = path.resolve(__dirname, '..', 'README.md')
-const docsHomePath = path.resolve(__dirname, '..', 'docs', 'index.md')
-
-const rootReadme = fs.readFileSync(rootReadmePath, 'utf8')
-
-const docsHome = rootReadme.replace(/\]\(docs\//g, '](./').replace(/\]\(LICENSE\.txt\)/g, '](./LICENSE.txt)')
-
-fs.writeFileSync(docsHomePath, docsHome)
+console.error('Retired: Home is authored directly in docs/index.md (see scripts/README.md).')
+process.exit(1)

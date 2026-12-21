@@ -1,5 +1,5 @@
-import { Account } from 'sailpoint-api-client'
-import { readString, trimStr } from '../utils/safeRead'
+import { AccountV2025 as Account } from 'sailpoint-api-client'
+import { trimStr } from '../utils/safeRead'
 
 const MANAGED_ACCOUNT_KEY_SEPARATOR = '::'
 
@@ -33,6 +33,17 @@ export function buildManagedAccountKey(account: ManagedKeyAccountLike): string |
     return undefined
 }
 
+/**
+ * Native identity of an account linked on an identity document.
+ * Account list payloads use `nativeIdentity`. Identity search stores the same value on `accountId`.
+ */
+export function readLinkedAccountNativeIdentity(account: {
+    nativeIdentity?: unknown
+    accountId?: unknown
+}): string | undefined {
+    return trimStr(account.nativeIdentity) ?? trimStr(account.accountId)
+}
+
 export function isCompositeManagedAccountKey(value: string | undefined | null): boolean {
     const normalized = normalizePart(value)
     if (!normalized) return false
@@ -63,8 +74,7 @@ export function parseManagedAccountKey(
 }
 
 export function getManagedAccountKeyFromAccount(account: Account): string | undefined {
-    return buildManagedAccountKey({
-        sourceId: readString(account, 'sourceId'),
-        nativeIdentity: account.nativeIdentity,
-    })
+    const rawKey = buildManagedAccountKey(account as ManagedKeyAccountLike)
+    return rawKey ? normalizeCompositeManagedAccountKey(rawKey) : undefined
 }
+

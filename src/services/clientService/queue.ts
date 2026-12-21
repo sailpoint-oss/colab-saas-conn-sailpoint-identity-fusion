@@ -1,7 +1,9 @@
 import { logger } from '@sailpoint/connector-sdk'
-import { QueueItem, QueueStats, QueueConfig, QueuePriority } from './types'
-import { shouldRetry, calculateRetryDelay } from './helpers'
+import crypto from 'crypto'
+import { QueueItem, QueueStats, QueueConfig, QueuePriority, QueuedItemInfo } from './types'
+import { shouldRetry, calculateRetryDelay, isGatewayFailure } from './helpers'
 import { internalConfig } from '../../data/config'
+import { SlidingWindowRateLimiter, resolveRateLimitMaxRequests } from './rateLimiter'
 
 /** Ordered list of priorities from highest to lowest, used when dequeueing. */
 const PRIORITY_ORDER = [QueuePriority.HIGH, QueuePriority.MEDIUM, QueuePriority.LOW] as const
@@ -22,7 +24,9 @@ export class ApiQueue {
         [QueuePriority.LOW, []],
     ])
     private activeRequests: number = 0
+    private activeItems: Map<string, QueueItem> = new Map()
     private processing: boolean = false
+    private rateLimiter: SlidingWindowRateLimiter
     private stats: QueueStats = {
         totalProcessed: 0,
         totalFailed: 0,
@@ -31,6 +35,7 @@ export class ApiQueue {
         averageProcessingTime: 0,
         queueLength: 0,
         activeRequests: 0,
+        rateLimitWaitCount: 0,
     }
     // Circular buffers for rolling wait/processing time windows — O(1) insert + evict.
     // Each buffer is a fixed-size Float64Array with a write index that wraps modulo maxStatsSamples.
@@ -44,11 +49,10 @@ export class ApiQueue {
     private processingTimesCount: number = 0
     private processingTimesSum: number = 0
 
-    private lastRequestTime: number = 0
-    private minRequestInterval: number
-
     constructor(private config: QueueConfig) {
-        this.minRequestInterval = 1000 / config.requestsPerSecond
+        const windowMs = config.rateLimitWindowMs ?? internalConfig.clientService.rateLimitWindowMs ?? 10_000
+        const maxRequests = resolveRateLimitMaxRequests(config)
+        this.rateLimiter = new SlidingWindowRateLimiter(windowMs, maxRequests)
         this.startProcessing()
     }
 
@@ -91,10 +95,13 @@ export class ApiQueue {
             maxRetries?: number
             id?: string
             abortSignal?: AbortSignal
+            label?: string
+            noRetry?: boolean
+            gatewayMaxRetries?: number
         } = {}
     ): Promise<T> {
         const item: QueueItem<T> = {
-            id: options.id || `req-${Date.now()}-${Math.random()}`,
+            id: options.id || `req-${Date.now()}-${crypto.randomUUID()}`,
             priority: options.priority ?? QueuePriority.MEDIUM,
             execute,
             resolve: () => {},
@@ -103,34 +110,55 @@ export class ApiQueue {
             maxRetries: options.maxRetries ?? this.config.maxRetries,
             createdAt: Date.now(),
             abortSignal: options.abortSignal,
+            label: options.label,
+            noRetry: options.noRetry,
+            gatewayMaxRetries: options.gatewayMaxRetries,
         }
 
         return new Promise<T>((resolve, reject) => {
-            item.resolve = resolve
-            item.reject = reject
+            const queueKey = this.config.enablePriority ? item.priority : QueuePriority.MEDIUM
+            const removeFromQueue = (): boolean => {
+                const subQueue = this.queues.get(queueKey)!
+                const index = subQueue.indexOf(item)
+                if (index === -1) return false
+                subQueue.splice(index, 1)
+                this.stats.queueLength = this.totalQueueLength()
+                return true
+            }
+
+            const onAbort = (): void => {
+                if (removeFromQueue()) {
+                    item.reject(options.abortSignal!.reason ?? new Error('Aborted'))
+                }
+            }
+
+            const cleanup = (): void => {
+                options.abortSignal?.removeEventListener('abort', onAbort)
+                item.resolve = () => {}
+                item.reject = () => {}
+            }
+
+            item.resolve = (value: T) => {
+                cleanup()
+                resolve(value)
+            }
+            item.reject = (error: unknown) => {
+                cleanup()
+                reject(error)
+            }
 
             this.enqueueItem(item)
 
             // Handle pre-flight abort
             if (options.abortSignal?.aborted) {
-                const subQueue = this.queues.get(item.priority)!
-                const idx = subQueue.indexOf(item)
-                if (idx !== -1) subQueue.splice(idx, 1)
-                this.stats.queueLength = this.totalQueueLength()
-                item.reject(new Error('Aborted'))
+                removeFromQueue()
+                item.reject(options.abortSignal.reason ?? new Error('Aborted'))
                 return
             }
 
-            // Handle abort while queued
-            options.abortSignal?.addEventListener('abort', () => {
-                const subQueue = this.queues.get(item.priority)!
-                const index = subQueue.indexOf(item)
-                if (index !== -1) {
-                    subQueue.splice(index, 1)
-                    this.stats.queueLength = this.totalQueueLength()
-                    item.reject(new Error('Aborted'))
-                }
-            })
+            // Handle abort while queued; detached on settle so long-lived AbortSignals
+            // (and AbortSignal.any dependents) cannot retain the settled Promise result.
+            options.abortSignal?.addEventListener('abort', onAbort, { once: true })
 
             this.stats.queueLength = this.totalQueueLength()
 
@@ -155,85 +183,104 @@ export class ApiQueue {
      */
     private async processQueue(): Promise<void> {
         if (!this.processing) return
+        if (this.totalQueueLength() === 0) return
+        if (this.activeRequests >= this.config.maxConcurrentRequests) return
 
-        // Process requests up to the concurrency limit
-        while (this.totalQueueLength() > 0 && this.activeRequests < this.config.maxConcurrentRequests) {
-            const item = this.dequeueNext()!
-            this.stats.queueLength = this.totalQueueLength()
+        const item = this.dequeueNext()!
+        this.stats.queueLength = this.totalQueueLength()
 
-            // Execute the request immediately (it will handle its own throttling)
-            // Don't await - let multiple requests run concurrently up to maxConcurrentRequests
-            this.executeRequest(item).catch(() => {
-                // Error already handled in executeRequest
-            })
-        }
+        this.executeRequest(item).catch(() => {
+            // Error already handled in executeRequest
+        })
+    }
 
-        // Continue processing if there are items in queue and capacity available
-        if (this.totalQueueLength() > 0 && this.activeRequests < this.config.maxConcurrentRequests) {
-            setTimeout(() => this.processQueue(), internalConfig.clientService.queueProcessingIntervalMs)
-        }
+    private scheduleProcessQueue(): void {
+        setTimeout(() => this.processQueue(), 0)
+    }
+
+    private canContinue(): boolean {
+        return this.processing
     }
 
     /**
      * Execute a single request with throttling and retry
      */
     private async executeRequest<T>(item: QueueItem<T>): Promise<void> {
-        this.activeRequests++
-        this.stats.activeRequests = this.activeRequests
-
-        const waitTime = Date.now() - item.createdAt
-        this.pushStat('wait', waitTime)
-
-        // Throttle: ensure minimum time between requests
-        const timeSinceLastRequest = Date.now() - this.lastRequestTime
-        if (timeSinceLastRequest < this.minRequestInterval) {
-            await this.sleep(this.minRequestInterval - timeSinceLastRequest)
-        }
-
-        const startTime = Date.now()
-        this.lastRequestTime = Date.now()
-
         try {
-            if (item.abortSignal?.aborted) {
-                throw new Error('Aborted')
+            this.stats.rateLimitWaitCount++
+            try {
+                await this.rateLimiter.waitForSlot(() => this.canContinue())
+            } finally {
+                this.stats.rateLimitWaitCount--
             }
-            const result = await item.execute()
-            const processingTime = Date.now() - startTime
-            this.pushStat('processing', processingTime)
 
-            this.stats.totalProcessed++
-            this.updateStats()
-            item.resolve(result)
-        } catch (error: unknown) {
-            const processingTime = Date.now() - startTime
-            this.pushStat('processing', processingTime)
+            if (item.abortSignal?.aborted) {
+                throw item.abortSignal.reason ?? new Error('Aborted')
+            }
 
-            // Check if we should retry
-            if (shouldRetry(error) && item.retryCount < item.maxRetries) {
-                item.retryCount++
-                this.stats.totalRetries++
-                this.updateStats()
-
-                const delay = calculateRetryDelay(item.retryCount, error)
-                logger.debug(
-                    `Retrying request [${item.id}] (attempt ${item.retryCount}/${item.maxRetries}) after ${delay}ms`
-                )
-
-                await this.sleep(delay)
-
+            if (this.activeRequests >= this.config.maxConcurrentRequests) {
                 this.enqueueItem(item)
                 this.stats.queueLength = this.totalQueueLength()
-            } else {
-                this.stats.totalFailed++
-                this.updateStats()
-                item.reject(error)
+                this.scheduleProcessQueue()
+                return
             }
-        } finally {
-            this.activeRequests--
-            this.stats.activeRequests = this.activeRequests
 
-            // Continue processing
-            setTimeout(() => this.processQueue(), 0)
+            this.activeRequests++
+            this.stats.activeRequests = this.activeRequests
+            this.activeItems.set(item.id, item)
+
+            const waitTime = Date.now() - item.createdAt
+            this.pushStat('wait', waitTime)
+
+            const startTime = Date.now()
+
+            try {
+                const result = await item.execute()
+                const processingTime = Date.now() - startTime
+                this.pushStat('processing', processingTime)
+
+                this.stats.totalProcessed++
+                this.updateStats()
+                item.resolve(result)
+            } catch (error: unknown) {
+                const processingTime = Date.now() - startTime
+                this.pushStat('processing', processingTime)
+
+                // Check if we should retry
+                const retryBudget =
+                    isGatewayFailure(error) && item.gatewayMaxRetries !== undefined
+                        ? item.gatewayMaxRetries
+                        : item.maxRetries
+                if (!item.noRetry && shouldRetry(error) && item.retryCount < retryBudget) {
+                    item.retryCount++
+                    this.stats.totalRetries++
+                    this.updateStats()
+
+                    const delay = calculateRetryDelay(item.retryCount, error)
+                    logger.debug(
+                        `Retrying request [${item.id}] (attempt ${item.retryCount}/${item.maxRetries}) after ${delay}ms`
+                    )
+
+                    await this.sleep(delay)
+
+                    this.enqueueItem(item)
+                    this.stats.queueLength = this.totalQueueLength()
+                    this.scheduleProcessQueue()
+                } else {
+                    this.stats.totalFailed++
+                    this.updateStats()
+                    item.reject(error)
+                }
+            } finally {
+                this.activeRequests--
+                this.stats.activeRequests = this.activeRequests
+                this.activeItems.delete(item.id)
+
+                this.scheduleProcessQueue()
+            }
+        } catch (error: unknown) {
+            item.reject(error)
+            this.scheduleProcessQueue()
         }
     }
 
@@ -242,6 +289,46 @@ export class ApiQueue {
      */
     getStats(): QueueStats {
         return { ...this.stats }
+    }
+
+    /**
+     * Map a QueueItem to a serialisable QueuedItemInfo.
+     */
+    private toItemInfo(item: QueueItem): QueuedItemInfo {
+        return {
+            id: item.id,
+            priority: item.priority,
+            label: item.label,
+            createdAt: item.createdAt,
+            retryCount: item.retryCount,
+            maxRetries: item.maxRetries,
+            waitTimeMs: Date.now() - item.createdAt,
+            noRetry: item.noRetry,
+        }
+    }
+
+    /**
+     * Returns sanitised info for all items waiting in the priority queues.
+     */
+    getPendingItems(): QueuedItemInfo[] {
+        const items: QueuedItemInfo[] = []
+        for (const q of this.queues.values()) {
+            for (const item of q) {
+                items.push(this.toItemInfo(item))
+            }
+        }
+        return items
+    }
+
+    /**
+     * Returns sanitised info for all items currently executing.
+     */
+    getActiveItems(): QueuedItemInfo[] {
+        const items: QueuedItemInfo[] = []
+        for (const item of this.activeItems.values()) {
+            items.push(this.toItemInfo(item))
+        }
+        return items
     }
 
     /**
@@ -290,11 +377,19 @@ export class ApiQueue {
      * Clear the queue
      */
     clear(): void {
+        this.processing = false
         for (const q of this.queues.values()) {
             q.forEach((item) => item.reject(new Error('Queue cleared')))
             q.length = 0
         }
+        for (const item of this.activeItems.values()) {
+            item.reject(new Error('Queue cleared'))
+        }
+        this.activeItems.clear()
         this.stats.queueLength = 0
+        this.stats.activeRequests = 0
+        this.stats.rateLimitWaitCount = 0
+        this.activeRequests = 0
     }
 
     /**

@@ -3,13 +3,19 @@ import { ConnectorError, ConnectorErrorType, logger } from '@sailpoint/connector
 /**
  * Tries to access the ServiceRegistry for rich logging (crash/warn/error).
  * Returns undefined if not yet initialized (e.g. during config loading).
- * Lazy-imported to avoid circular dependency with ServiceRegistry -> LogService -> assert.
+ *
+ * Uses a top-level import. The circular dependency
+ * (ServiceRegistry -> LogService -> assert) is broken by the fact that
+ * `ServiceRegistry` is only ACCESSED at call time (inside `tryGetServiceRegistry`),
+ * and Vitest's ESM live-binding semantics ensure the binding is resolved by
+ * the time the function is called (module graph finishes loading before
+ * any test runs).
  */
-function tryGetServiceRegistry(): any {
+import { ServiceRegistry } from '../services/serviceRegistry'
+
+function tryGetServiceRegistry(): ServiceRegistry | undefined {
     try {
-        // eslint-disable-next-line @typescript-eslint/no-require-imports -- break cycle: ServiceRegistry -> LogService -> assert
-        const { ServiceRegistry } = require('../services/serviceRegistry')
-        return ServiceRegistry.getCurrent?.()
+        return ServiceRegistry.getCurrent()
     } catch {
         return undefined
     }
@@ -34,8 +40,8 @@ export function assert<T>(
 
     if (isNullish || isFalse) {
         const registry = tryGetServiceRegistry()
-        if (registry?.log) {
-            registry.log.crash(message)
+        if (registry && typeof registry === 'object' && 'log' in registry) {
+            (registry as { log: { crash: (msg: string) => void } }).log.crash(message)
         } else {
             logger.error(message)
             throw new ConnectorError(message, ConnectorErrorType.Generic)
@@ -58,11 +64,12 @@ export function softAssert<T>(
 
     if (isNullish || isFalse) {
         const registry = tryGetServiceRegistry()
-        if (registry?.log) {
+        if (registry && typeof registry === 'object' && 'log' in registry) {
+            const log = (registry as { log: { error: (msg: string) => void; warn: (msg: string) => void } }).log
             if (level === 'error') {
-                registry.log.error(message)
+                log.error(message)
             } else {
-                registry.log.warn(message)
+                log.warn(message)
             }
         } else {
             if (level === 'error') {

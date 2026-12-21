@@ -1,41 +1,45 @@
 import { trimStr } from './safeRead'
+import { buildManagedAccountKey } from '../model/managedAccountKey'
 
 /**
  * Velocity account snapshots (`$accounts[]`, `$sources`, `$account`) expose nested
-/op * `source` and `schema` objects. These helpers read only the current canonical shape.
+ * `source` and `schema` objects.
  */
-export function velocitySnapshotSourceName(account: Record<string, any> | undefined | null): string {
+function readVelocitySnapshotValue(
+    account: Record<string, any> | undefined | null,
+    key: string,
+    field: 'name' | 'id'
+): string {
     if (!account) return ''
-    const nested = account.source
-    if (nested && typeof nested === 'object' && nested !== null && 'name' in nested) {
-        return trimStr((nested as { name?: unknown }).name) ?? ''
+    const nested = account[key]
+    if (nested && typeof nested === 'object' && nested !== null && field in nested) {
+        return trimStr((nested as { [k: string]: unknown })[field]) ?? ''
     }
     return ''
+}
+
+export function velocitySnapshotSourceName(account: Record<string, any> | undefined | null): string {
+    return readVelocitySnapshotValue(account, 'source', 'name')
 }
 
 export function velocitySnapshotSourceId(account: Record<string, any> | undefined | null): string {
-    if (!account) return ''
-    const nested = account.source
-    if (nested && typeof nested === 'object' && nested !== null && 'id' in nested) {
-        return trimStr((nested as { id?: unknown }).id) ?? ''
-    }
-    return ''
+    return readVelocitySnapshotValue(account, 'source', 'id')
 }
 
 export function velocitySnapshotSchemaName(account: Record<string, any> | undefined | null): string {
-    if (!account) return ''
-    const nested = account.schema
-    if (nested && typeof nested === 'object' && nested !== null && 'name' in nested) {
-        return trimStr((nested as { name?: unknown }).name) ?? ''
-    }
-    return ''
+    return readVelocitySnapshotValue(account, 'schema', 'name')
 }
 
 export function velocitySnapshotSchemaId(account: Record<string, any> | undefined | null): string {
+    return readVelocitySnapshotValue(account, 'schema', 'id')
+}
+
+export function getManagedAccountSnapshotKey(account: Record<string, any> | undefined | null): string {
     if (!account) return ''
-    const nested = account.schema
-    if (nested && typeof nested === 'object' && nested !== null && 'id' in nested) {
-        return trimStr((nested as { id?: unknown }).id) ?? ''
+    const sourceId = velocitySnapshotSourceId(account) || velocitySnapshotSourceName(account) || ''
+    let nativeIdentity = velocitySnapshotSchemaId(account)
+    if (!nativeIdentity) {
+        nativeIdentity = trimStr(account.id) || trimStr(account.nativeIdentity) || ''
     }
-    return ''
+    return buildManagedAccountKey({ sourceId, nativeIdentity }) ?? ''
 }

@@ -1,26 +1,29 @@
+import { promiseAllBatched } from '../fusionService/collections'
 import {
     FormDefinitionResponseV2025,
     FormInstanceResponseV2025,
     FormInstanceResponseV2025StateV2025,
-    CreateFormInstanceRequestV2025,
-    FormInstanceCreatedByV2025,
-    FormInstanceRecipientV2025,
-    CustomFormsV2025ApiSearchFormDefinitionsByTenantRequest,
     CustomFormsV2025ApiCreateFormDefinitionRequest,
-    CustomFormsV2025ApiCreateFormInstanceRequest,
-    CustomFormsV2025ApiPatchFormInstanceRequest,
-    CustomFormsV2025ApiSearchFormInstancesByTenantRequest,
 } from 'sailpoint-api-client'
 import { FusionConfig, SourceType } from '../../model/config'
 import { ClientService } from '../clientService'
 import { LogService } from '../logService'
 import { IdentityService } from '../identityService'
-import { MessagingService } from '../messagingService'
+import { EmailService } from '../emailService'
+import {
+    buildFormDefinitionDescription,
+    isLocalizationEnabled,
+    readNewIdentityToggleLabel,
+    resolveEffectiveLocale,
+    shouldRefreshLocalizedFormDefinition,
+} from '../emailService/localization'
 import { SourceService } from '../sourceService'
+import { FusionRun } from '../../model/fusionRun'
 import { assert, softAssert } from '../../utils/assert'
 import { readString, readUnknown, trimStr } from '../../utils/safeRead'
 import { FusionDecision } from '../../model/form'
 import { FusionAccount } from '../../model/account'
+import { AccountV2025 as Account } from 'sailpoint-api-client'
 import {
     Candidate,
     CreateFusionFormOutcome,
@@ -28,12 +31,12 @@ import {
     PendingReviewReviewerContext,
     PendingReviewAccountContext,
 } from './types'
-import { defaultFusionMaxCandidatesForForm } from '../../data/config'
+import { resolveFusionMaxCandidatesForForm } from '../../data/config'
 import {
     buildCandidateList,
     buildFormName,
     calculateExpirationDate,
-    getFormOwner,
+    createAutomaticMergeDecision,
     resolveIdentitiesSelectLabel,
 } from './helpers'
 import { buildFormInput, buildFormFields, buildFormConditions, buildFormInputs } from './formBuilder'
@@ -43,66 +46,169 @@ import {
     extractCandidateIdsFromFormInput,
     getReviewerInfo,
 } from './formProcessor'
+import { createUrlContext, UrlContext } from '../../utils/url'
+import { normalizeCompositeManagedAccountKey } from '../../model/managedAccountKey'
+import { resolveIdentityDocumentDisplayName } from '../../model/fusionAccountUtils'
+import { isReportableIscAccountId, resolveManagedAccountIscIdForReport } from '../fusionService/reportAccountResolver'
+import { FormLifecycle } from './formLifecycle'
+import { analyzeFormInstances, isPendingFormInstance } from './formInstanceAnalyzer'
+import {
+    formatDecisionCountsSegment,
+    logFusionDecisionDiscovered,
+    summarizeDecisionCounts,
+} from '../fusionService/decisionLogging'
 
-export type { PendingReviewFormContext, PendingReviewReviewerContext, PendingReviewAccountContext } from './types'
+export type { PendingReviewFormContext, PendingReviewAccountContext } from './types'
 
 // ============================================================================
 // FormService Class
 // ============================================================================
+
+export interface FormFetchOptions {
+    /** When true, stale form definitions are queued for deletion and skipped during instance fetch. */
+    staleFormCleanup?: boolean
+}
 
 /**
  * Service for form definition and instance management.
  * Handles creation, processing, and cleanup of fusion forms for Match review.
  */
 export class FormService {
-    private formsToDelete: Set<string> = new Set()
     private readonly formDeleteQueueConcurrency = 1
-    private readonly pendingFormDeleteTasks: Set<Promise<void>> = new Set()
-    private readonly queuedFormDeleteIds: Set<string> = new Set()
-    private readonly formDeleteQueue: string[] = []
-    private activeFormDeleteWorkers = 0
-    private _fusionIdentityDecisions?: FusionDecision[]
-    private fusionAssignmentDecisionMap: Map<string, FusionDecision> = new Map()
+    private fusionMergeDecisionMap: Map<string, FusionDecision> = new Map()
     /** Pending (unanswered) form instance URLs by recipient identityId, populated during fetchFormData. */
-    private _pendingReviewUrlsByReviewerId: Map<string, string[]> = new Map()
-    /** Pending review context keyed by form input account reference (managed account id). */
-    private _pendingReviewContextByAccountId: Map<
+    private pendingReviewContextByAccountIdValue: Map<
         string,
         { forms: Map<string, PendingReviewFormContext>; reviewerIds: Set<string>; candidateIds: Set<string> }
     > = new Map()
-    /** Candidate identity IDs from pending (unanswered) form instances, populated during fetchFormData. */
-    private _pendingCandidateIdentityIds: Set<string> = new Set()
-    /** Pending form instance URLs keyed by candidate identityId (same URLs reviewers use for that instance). */
-    private _pendingReviewUrlsByCandidateId: Map<string, string[]> = new Map()
     /** Finished decisions processed from answered form instances (assignment + newIdentity/no-match). */
-    private _finishedFusionDecisions: FusionDecision[] = []
-    private _formsCreated: number = 0
-    private _formInstancesCreated: number = 0
-    private _formsFound: number = 0
-    private _formInstancesFound: number = 0
-    private _answeredFormInstancesProcessed: number = 0
-    private _fetchedFormInstances: FormInstanceResponseV2025[][] = []
+    private finishedFusionDecisionsValue: FusionDecision[] = []
+    private fetchedFormInstances: FormInstanceResponseV2025[][] = []
     private readonly fusionFormNamePattern: string
     private readonly fusionFormExpirationDays: number
     private readonly fusionFormAttributes?: string[]
     private readonly fusionMaxCandidatesForForm: number
+    private readonly urlContext: UrlContext
+    private readonly lifecycle: FormLifecycle
 
     // ------------------------------------------------------------------------
     // Constructor
     // ------------------------------------------------------------------------
 
     constructor(
-        config: FusionConfig,
+        private readonly config: FusionConfig,
         private log: LogService,
         private client: ClientService,
         private sources: SourceService,
         private identities?: IdentityService,
-        private messaging?: MessagingService
+        private email?: EmailService,
+        private run: FusionRun = new FusionRun()
     ) {
         this.fusionFormNamePattern = config.fusionFormNamePattern
         this.fusionFormExpirationDays = config.fusionFormExpirationDays
         this.fusionFormAttributes = config.fusionFormAttributes
-        this.fusionMaxCandidatesForForm = config.fusionMaxCandidatesForForm ?? defaultFusionMaxCandidatesForForm()
+        this.fusionMaxCandidatesForForm = resolveFusionMaxCandidatesForForm(config.fusionMaxCandidatesForForm)
+        this.urlContext = createUrlContext(config.baseurl)
+        if (this.localizationEnabled) {
+            this.log.info(
+                `Form localization enabled: defaultLanguage=${config.defaultLanguage ?? '(unset)'}; review forms use reviewer locale`
+            )
+        } else {
+            this.log.debug('Form localization disabled; review forms use English labels')
+        }
+        this.lifecycle = new FormLifecycle({
+            client: this.client,
+            log: this.log,
+            run: this.run,
+            fusionFormExpirationDays: this.fusionFormExpirationDays,
+            formDeleteQueueConcurrency: this.formDeleteQueueConcurrency,
+        })
+    }
+
+    private get localizationEnabled(): boolean {
+        return isLocalizationEnabled(this.config)
+    }
+
+    /**
+     * Reviewer locale for one reviewer identity: `EmailService.getRecipientLocale` when
+     * available, otherwise `resolveEffectiveLocale` from config (no identity attributes).
+     */
+    private async resolveReviewerLocale(reviewer: FusionAccount): Promise<string> {
+        if (this.email?.getRecipientLocale) {
+            return this.email.getRecipientLocale(reviewer.identityId)
+        }
+        return resolveEffectiveLocale(this.config)
+    }
+
+    /**
+     * Groups an account's reviewers by reviewer locale. One locale group maps to one
+     * Fusion review form definition. Groups are processed in insertion order (sequential).
+     */
+    private async groupReviewersByLocale(reviewers: Set<FusionAccount>): Promise<Map<string, Set<FusionAccount>>> {
+        const groups = new Map<string, Set<FusionAccount>>()
+        for (const reviewer of reviewers) {
+            const locale = await this.resolveReviewerLocale(reviewer)
+            let group = groups.get(locale)
+            if (!group) {
+                group = new Set<FusionAccount>()
+                groups.set(locale, group)
+            }
+            group.add(reviewer)
+        }
+        return groups
+    }
+
+    private isFormDefinitionForManagedAccount(formName: string | undefined, accountFormPrefix: string): boolean {
+        if (!formName) {
+            return false
+        }
+        return formName === accountFormPrefix || formName.startsWith(`${accountFormPrefix} [`)
+    }
+
+    /**
+     * Unions recipients of **pending** instances on every locale-variant definition for this
+     * managed account, so duplicate-review detection stays per reviewer across locale groups.
+     *
+     * Answered and cancelled instances are ignored on purpose: a reviewer whose previous review
+     * was submitted or cancelled must get a fresh review, otherwise the account leaves the match
+     * queue with no review and is promoted to a Fusion account unreviewed.
+     */
+    private async collectPendingRecipientIdsForAccount(fusionAccount: FusionAccount): Promise<Set<string>> {
+        const accountFormPrefix = buildFormName(fusionAccount, this.fusionFormNamePattern)
+        const forms = await this.findFormDefinitionsByName(this.fusionFormNamePattern)
+        const recipientIds = new Set<string>()
+        for (const form of forms) {
+            if (!form.id || !this.isFormDefinitionForManagedAccount(form.name, accountFormPrefix)) {
+                continue
+            }
+            const instances = await this.fetchFormInstancesByDefinitionId(form.id)
+            for (const id of this.extractExistingRecipientIds(instances.filter(isPendingFormInstance))) {
+                recipientIds.add(id)
+            }
+        }
+        return recipientIds
+    }
+
+    /**
+     * True when this run already decided to delete the definition (stale, answered, or all
+     * instances cancelled). Such a definition must not be reused: form deletion runs in the
+     * output phase, after match review creation, so a new instance on it would be deleted too.
+     */
+    private isFormDefinitionMarkedForDeletion(formDefinitionId: string): boolean {
+        return this.run.formsToDelete.has(formDefinitionId) || this.run.isFormQueuedForDeletion(formDefinitionId)
+    }
+
+    /** Deletes a definition we are about to recreate, and drops its pending deletion mark. */
+    private async deleteReplacedFormDefinition(formDefinitionId: string): Promise<void> {
+        try {
+            await this.deleteFormDefinition(formDefinitionId)
+            this.run.formsToDelete.delete(formDefinitionId)
+        } catch (error) {
+            const detail = error instanceof Error ? error.message : String(error)
+            this.log.warn(
+                `Could not delete form definition ${formDefinitionId} before recreate; will attempt create anyway: ${detail}`
+            )
+        }
     }
 
     // ------------------------------------------------------------------------
@@ -113,65 +219,92 @@ export class FormService {
      * Fetch and process form data from completed form instances
      */
     public async fetchFormData(): Promise<void> {
-        await this.fetchFormInstancesData()
+        await this.fetchFormInstances()
         await this.processFetchedFormData()
+    }
+
+    private partitionStaleForms(forms: FormDefinitionResponseV2025[]): {
+        activeForms: FormDefinitionResponseV2025[]
+        staleForms: FormDefinitionResponseV2025[]
+    } {
+        const staleForms: FormDefinitionResponseV2025[] = []
+        const activeForms: FormDefinitionResponseV2025[] = []
+        for (const form of forms) {
+            if (this.isFormDefinitionStale(form)) {
+                staleForms.push(form)
+            } else {
+                activeForms.push(form)
+            }
+        }
+        return { activeForms, staleForms }
+    }
+
+    private queueStaleFormDeletions(staleForms: FormDefinitionResponseV2025[]): void {
+        for (const staleForm of staleForms) {
+            const staleFormId = staleForm.id
+            if (!staleFormId) continue
+            this.log.info(
+                `Form definition ${staleFormId} is older than ${this.fusionFormExpirationDays} day(s), queuing deletion`
+            )
+            this.addFormToDelete(staleFormId)
+        }
     }
 
     /**
      * Fetch form definitions and their instances, deferring decision processing.
      */
-    public async fetchFormInstancesData(enableStaleFormCleanup: boolean = false): Promise<void> {
+    public async fetchFormInstances(options?: FormFetchOptions): Promise<void> {
         this.log.debug('Fetching form data')
         assert(this.fusionFormNamePattern, 'Fusion form name pattern is required')
         this.resetFormDataState()
 
-        const forms = await this.fetchFormsByName(this.fusionFormNamePattern)
+        const forms = await this.findFormDefinitionsByName(this.fusionFormNamePattern)
         let activeForms = forms
-        if (enableStaleFormCleanup) {
-            const staleForms: FormDefinitionResponseV2025[] = []
-            activeForms = []
-            for (const form of forms) {
-                if (this.isFormDefinitionStale(form)) {
-                    staleForms.push(form)
-                } else {
-                    activeForms.push(form)
-                }
-            }
+        if (options?.staleFormCleanup) {
+            const partitioned = this.partitionStaleForms(forms)
+            activeForms = partitioned.activeForms
             this.log.debug(
                 `Fetched ${forms.length} form definition(s) for pattern: ${this.fusionFormNamePattern} ` +
-                    `(active=${activeForms.length}, stale=${staleForms.length})`
+                    `(active=${partitioned.activeForms.length}, stale=${partitioned.staleForms.length})`
             )
-            for (const staleForm of staleForms) {
-                const staleFormId = staleForm.id
-                if (!staleFormId) continue
-                this.log.info(
-                    `Form definition ${staleFormId} is older than ${this.fusionFormExpirationDays} day(s), queuing deletion`
-                )
-                this.addFormToDelete(staleFormId)
-            }
+            this.queueStaleFormDeletions(partitioned.staleForms)
         } else {
             this.log.debug(
                 `Fetched ${forms.length} form definition(s) for pattern: ${this.fusionFormNamePattern} ` +
                     '(stale cleanup disabled for this run)'
             )
         }
-        this._formsFound = activeForms.length
+        this.run.formsFound = activeForms.length
 
-        this._fetchedFormInstances = await Promise.all(
-            activeForms.map(async (form) => {
-                this.log.debug(`Fetching instances for form definition: ${form.id} (${form.name || 'unknown'})`)
-                const instances = await this.fetchFormInstancesByDefinitionId(form.id)
-                this.log.debug(`Fetched ${instances.length} instance(s) for form definition: ${form.id}`)
-                return instances
-            })
-        )
+        // ⚡ Bolt: Replace unbounded Promise.all mapping with bounded promiseAllBatched
+        // to prevent API rate limiting issues when iterating over a large number of forms
+        if (activeForms.length === 0) {
+            this.fetchedFormInstances = []
+            this.log.debug('Fetched 0 instance(s) from 0 form definition(s)')
+            return
+        }
+
+        const fetchInstancesOp = this.log.track('FormService.fetchFormInstances')
+        let formsProcessed = 0
+        let instanceCount = 0
+
+        this.fetchedFormInstances = await promiseAllBatched(activeForms, async (form) => {
+            const instances = await this.fetchFormInstancesByDefinitionId(form.id)
+            formsProcessed++
+            instanceCount += instances.length
+            this.log.setProgress(formsProcessed, activeForms.length, 'forms')
+            return instances
+        })
+
+        this.log.debug(`Fetched ${instanceCount} instance(s) from ${activeForms.length} form definition(s)`)
+        fetchInstancesOp.done({ definitions: activeForms.length, instances: instanceCount })
     }
 
     /**
-     * Process form instances that were fetched by fetchFormInstancesData.
+     * Process form instances that were fetched by fetchFormInstances.
      */
     public async processFetchedFormData(): Promise<void> {
-        const formInstancesResults = this._fetchedFormInstances
+        const formInstancesResults = this.fetchedFormInstances
 
         // Process all instances (single pass) to:
         // - extract assignment/new-identity decisions
@@ -179,57 +312,87 @@ export class FormService {
         // - queue resolved/orphaned forms for deletion
         // (fetching was done in parallel above, processing is fast so sequential is fine)
         for (const instances of formInstancesResults) {
-            this._formInstancesFound += instances.length
+            this.run.formInstancesFound += instances.length
             if (instances.length > 0) {
                 await this.processFusionFormInstances(instances)
             }
         }
-        this._fetchedFormInstances = []
+        this.fetchedFormInstances = []
 
-        const fusionDecisionsCount = this._fusionIdentityDecisions?.length ?? 0
+        const fusionDecisionsCount = this.run.fusionIdentityDecisions.length
         this.log.debug(`Form data fetch completed - ${fusionDecisionsCount} fusion decision(s)`)
     }
 
     private resetFormDataState(): void {
-        this._fusionIdentityDecisions = []
-        this.fusionAssignmentDecisionMap = new Map()
-        this._pendingReviewUrlsByReviewerId = new Map()
-        this._pendingReviewContextByAccountId = new Map()
-        this._pendingCandidateIdentityIds = new Set()
-        this._pendingReviewUrlsByCandidateId = new Map()
-        this._finishedFusionDecisions = []
-        this._formsFound = 0
-        this._formInstancesFound = 0
-        this._answeredFormInstancesProcessed = 0
-        this._fetchedFormInstances = []
+        this.run.clearDecisions()
+        this.run.clearFinishedFusionDecisions()
+        this.fusionMergeDecisionMap = new Map()
+        this.run.clearReviewUrls()
+        this.pendingReviewContextByAccountIdValue = new Map()
+        this.finishedFusionDecisionsValue = []
+        this.run.formsFound = 0
+        this.run.formInstancesFound = 0
+        this.run.answeredFormInstancesProcessed = 0
+        this.fetchedFormInstances = []
     }
 
+    /**
+     * Deletes Fusion review form definitions matching the name pattern and closes leftover
+     * in-flight instances so Reset forms leaves no open Fusion reviews.
+     */
     public async deleteExistingForms(): Promise<void> {
-        const forms = await this.fetchFormsByName(this.fusionFormNamePattern)
-        await Promise.all(forms.map((form) => this.deleteForm(form.id!)))
+        const forms = await this.findFormDefinitionsByName(this.fusionFormNamePattern)
+        await promiseAllBatched(forms, async (form) => {
+            const formId = form.id
+            if (!formId) {
+                return
+            }
+            const instances = await this.fetchFormInstancesByDefinitionId(formId)
+            await this.deleteFormDefinition(formId)
+            await this.closeLeftoverFormInstances(instances)
+        })
+    }
+
+    private async closeLeftoverFormInstances(instances: FormInstanceResponseV2025[]): Promise<void> {
+        const alreadyClosed = new Set(['COMPLETED', 'SUBMITTED', 'CANCELLED'])
+        for (const instance of instances) {
+            if (!instance.id) {
+                continue
+            }
+            const state = String(instance.state ?? '').toUpperCase()
+            if (alreadyClosed.has(state)) {
+                continue
+            }
+            try {
+                await this.setFormInstanceState(instance.id, 'CANCELLED' as FormInstanceResponseV2025StateV2025)
+            } catch (error) {
+                const detail = error instanceof Error ? error.message : String(error)
+                this.log.warn(`Could not cancel leftover form instance ${instance.id} after Reset forms: ${detail}`)
+            }
+        }
     }
 
     /**
      * Clean up completed and cancelled forms
      */
     public async cleanUpForms(): Promise<void> {
-        if (this.formsToDelete.size === 0) {
+        if (this.run.formsToDelete.size === 0) {
             this.log.debug('No forms to clean up')
             return
         }
 
         // Snapshot and clear the transient list up front so producers can keep enqueueing
         // while this cleanup pass deduplicates and schedules the current batch.
-        const formIdsToQueue = Array.from(this.formsToDelete)
-        this.formsToDelete = new Set()
+        const formIdsToQueue = Array.from(this.run.formsToDelete)
+        this.run.formsToDelete = new Set()
 
         let queuedCount = 0
         for (const formId of formIdsToQueue) {
-            if (this.queuedFormDeleteIds.has(formId)) {
+            if (this.run.queuedFormDeleteIds.has(formId)) {
                 continue
             }
-            this.queuedFormDeleteIds.add(formId)
-            this.formDeleteQueue.push(formId)
+            this.run.queuedFormDeleteIds.add(formId)
+            this.run.formDeleteQueue.push(formId)
             queuedCount++
         }
 
@@ -247,16 +410,16 @@ export class FormService {
      * Called at the end of the pipeline so process flow remains non-blocking mid-run.
      */
     public async awaitPendingDeleteOperations(): Promise<void> {
-        if (this.pendingFormDeleteTasks.size === 0 && this.formDeleteQueue.length === 0) {
+        if (this.run.pendingFormDeleteTasks.size === 0 && this.run.formDeleteQueue.length === 0) {
             this.log.debug('No pending form deletions to await')
             return
         }
 
         this.log.info('Waiting for queued form deletions to complete')
-        while (this.pendingFormDeleteTasks.size > 0 || this.formDeleteQueue.length > 0) {
+        while (this.run.pendingFormDeleteTasks.size > 0 || this.run.formDeleteQueue.length > 0) {
             this.kickoffFormDeleteWorkers()
-            if (this.pendingFormDeleteTasks.size > 0) {
-                await Promise.all(Array.from(this.pendingFormDeleteTasks))
+            if (this.run.pendingFormDeleteTasks.size > 0) {
+                await Promise.all(Array.from(this.run.pendingFormDeleteTasks))
             }
         }
         this.log.debug('All queued form deletions completed')
@@ -275,39 +438,47 @@ export class FormService {
             return { formDefinitionReady: false, newReviewInstancesQueued: 0 }
         }
 
-        const { candidates, formDefinition, formInput, expire, fusionSourceId } = await this.prepareFormCreationData(
-            fusionAccount,
-            reviewers!.size
-        )
+        const localeGroups = await this.groupReviewersByLocale(reviewers!)
+        const pendingRecipientIds = await this.collectPendingRecipientIdsForAccount(fusionAccount)
 
-        if (formDefinition) {
-            const existingInstances = await this.fetchFormInstancesByDefinitionId(formDefinition.id)
-            const existingRecipientIds = this.extractExistingRecipientIds(existingInstances)
+        let formDefinitionReady = false
+        let newReviewInstancesQueued = 0
+        let candidates: Candidate[] | undefined
 
-            this.associateExistingInstancesWithReviewers(existingInstances, reviewers!)
-
-            const newReviewInstancesQueued = await this.createFormInstancesForReviewers(
-                reviewers!,
-                formDefinition,
-                formInput,
-                fusionSourceId,
-                expire,
+        for (const [formLocale, groupReviewers] of localeGroups) {
+            const prepared = await this.prepareFormCreationData(fusionAccount, groupReviewers, formLocale)
+            candidates = prepared.candidates
+            if (!prepared.formDefinition) {
+                continue
+            }
+            formDefinitionReady = true
+            const existingInstances = await this.fetchFormInstancesByDefinitionId(prepared.formDefinition.id)
+            this.associateExistingInstancesWithReviewers(existingInstances, groupReviewers)
+            newReviewInstancesQueued += await this.createFormInstancesForReviewers(
+                groupReviewers,
+                prepared.formDefinition,
+                prepared.formInput,
+                prepared.fusionSourceId,
+                prepared.expire,
                 fusionAccount,
-                candidates,
-                existingRecipientIds
+                prepared.candidates,
+                pendingRecipientIds
             )
-
-            // Register candidate IDs from this newly-created form so that
-            // reconcilePendingFormState can mark them as candidates even though
-            // fetchFormData (which populates pendingCandidateIdentityIds) already ran.
-            for (const candidate of candidates) {
-                if (candidate.id) {
-                    this._pendingCandidateIdentityIds.add(candidate.id)
+            for (const reviewer of groupReviewers) {
+                if (reviewer.identityId) {
+                    pendingRecipientIds.add(reviewer.identityId)
                 }
             }
-            return { formDefinitionReady: true, newReviewInstancesQueued }
         }
-        return { formDefinitionReady: false, newReviewInstancesQueued: 0 }
+
+        if (candidates) {
+            for (const candidate of candidates) {
+                if (candidate.id) {
+                    this.run.addPendingCandidateId(candidate.id)
+                }
+            }
+        }
+        return { formDefinitionReady, newReviewInstancesQueued }
     }
 
     /**
@@ -326,7 +497,8 @@ export class FormService {
      */
     private async prepareFormCreationData(
         fusionAccount: FusionAccount,
-        reviewerCount: number
+        reviewers: Set<FusionAccount>,
+        formLocale: string
     ): Promise<{
         candidates: Candidate[]
         formName: string
@@ -335,7 +507,9 @@ export class FormService {
         expire: string
         fusionSourceId: string
     }> {
-        this.log.debug(`Building fusion form for account ${fusionAccount.name} with ${reviewerCount} reviewer(s)`)
+        this.log.debug(
+            `Building fusion form for account ${fusionAccount.name} with ${reviewers.size} reviewer(s) in locale ${formLocale}`
+        )
 
         const candidates = buildCandidateList(fusionAccount, this.fusionMaxCandidatesForForm)
         assert(candidates, 'Failed to build candidate list')
@@ -345,11 +519,24 @@ export class FormService {
         const sourceType =
             this.sources.getSourceByNameSafe(fusionAccount.sourceName)?.sourceType ?? SourceType.Authoritative
 
-        const formName = buildFormName(fusionAccount, this.fusionFormNamePattern)
+        if (this.localizationEnabled) {
+            this.log.debug(`Building localized form definition for reviewer locale ${formLocale}`)
+        }
+        const formName = buildFormName(fusionAccount, this.fusionFormNamePattern, {
+            enableLocalization: this.localizationEnabled,
+            locale: formLocale,
+        })
         assert(formName, 'Form name is required')
 
-        const formDefinition = await this.getOrCreateFormDefinition(formName, fusionAccount, candidates)
-        const formInput = buildFormInput(fusionAccount, candidates, this.fusionFormAttributes, sourceType)
+        const formDefinition = await this.getOrCreateFormDefinition(formName, fusionAccount, candidates, formLocale)
+        const formInput = buildFormInput(
+            fusionAccount,
+            candidates,
+            this.fusionFormAttributes,
+            sourceType,
+            formLocale,
+            this.urlContext
+        )
         assert(formInput, 'Form input is required')
 
         const expire = calculateExpirationDate(this.fusionFormExpirationDays)
@@ -388,20 +575,23 @@ export class FormService {
         const uncachedIds = candidates.filter((c) => !this.identities!.getIdentityById(c.id)).map((c) => c.id)
 
         if (uncachedIds.length > 0) {
-            await Promise.all(
-                uncachedIds.map((id) =>
+            await promiseAllBatched(
+                uncachedIds,
+                (id) =>
                     this.identities!.fetchIdentityById(id).catch((error) => {
                         const detail = error instanceof Error ? error.message : String(error)
                         this.log.debug(`Could not load identity ${id} for candidate enrichment: ${detail}`)
-                    })
-                )
+                    }),
+                50
             )
         }
 
         // Single pass: apply both name and email enrichment using the now-cached docs.
         for (const c of candidates) {
             const doc = this.identities.getIdentityById(c.id)
-            c.name = resolveIdentitiesSelectLabel(c.attributes, c.id, doc)
+            const previousName = c.name
+            const resolved = resolveIdentitiesSelectLabel(c.attributes, c.id, doc)
+            c.name = resolved !== c.id ? resolved : previousName && previousName !== c.id ? previousName : resolved
 
             const existing = normalizeEmail(readUnknown(c.attributes, 'email'))
             if (existing) {
@@ -427,18 +617,116 @@ export class FormService {
     private async getOrCreateFormDefinition(
         formName: string,
         fusionAccount: FusionAccount,
-        candidates: Candidate[]
+        candidates: Candidate[],
+        formLocale: string
     ): Promise<FormDefinitionResponseV2025 | undefined> {
-        let formDefinition = await this.findFormDefinitionByName(formName)
+        if (this.localizationEnabled) {
+            const existing = await this.getFormDefinitionByName(formName)
+            if (existing?.id) {
+                const fullDefinition = existing.formElements
+                    ? existing
+                    : await this.getFormDefinitionByKeySafe(existing.id)
+                const markedForDeletion = this.isFormDefinitionMarkedForDeletion(existing.id)
+                if (!fullDefinition) {
+                    // Definition search is eventually consistent, so a review deleted moments ago
+                    // can still be returned. Fall through and create a replacement.
+                    this.log.info(
+                        `Form definition ${existing.id} for "${formName}" no longer exists; creating a replacement`
+                    )
+                    this.run.formsToDelete.delete(existing.id)
+                } else if (
+                    !markedForDeletion &&
+                    !shouldRefreshLocalizedFormDefinition(
+                        fullDefinition.description,
+                        formLocale,
+                        true,
+                        fullDefinition.formElements
+                    )
+                ) {
+                    this.log.debug(
+                        `Using existing localized form definition: ${fullDefinition.id} (locale ${formLocale})`
+                    )
+                    return fullDefinition
+                } else {
+                    this.log.info(
+                        markedForDeletion
+                            ? `Replacing form definition ${existing.id} already marked for deletion this run for "${formName}" (locale ${formLocale})`
+                            : `Replacing existing form definition ${existing.id} for localized form "${formName}" (locale ${formLocale})`
+                    )
+                    await this.deleteReplacedFormDefinition(existing.id)
+                }
+            }
+
+            try {
+                const created = await this.buildFusionFormDefinition(formName, fusionAccount, candidates, formLocale)
+                softAssert(created, 'Failed to create localized form definition')
+                softAssert(created?.id, 'Localized form definition ID is required')
+                return created!
+            } catch (error) {
+                if (this.isDuplicateFormDefinitionNameConflict(error)) {
+                    this.log.warn(
+                        `Form definition create conflict for name ${formName}; retrying lookup and patch for locale ${formLocale}`
+                    )
+                    const retried = await this.getFormDefinitionByName(formName)
+                    if (retried?.id) {
+                        return this.refreshFusionFormDefinition(retried.id, fusionAccount, candidates, formLocale)
+                    }
+                }
+                throw error
+            }
+        }
+
+        let formDefinition = await this.getFormDefinitionByName(formName)
+        if (formDefinition?.id && this.isFormDefinitionMarkedForDeletion(formDefinition.id)) {
+            this.log.info(
+                `Replacing form definition ${formDefinition.id} already marked for deletion this run for "${formName}"`
+            )
+            await this.deleteReplacedFormDefinition(formDefinition.id)
+            formDefinition = undefined
+        }
         if (!formDefinition) {
             this.log.debug(`Form definition not found, creating new one: ${formName}`)
-            formDefinition = await this.buildFusionFormDefinition(formName, fusionAccount, candidates)
+            try {
+                formDefinition = await this.buildFusionFormDefinition(formName, fusionAccount, candidates, formLocale)
+            } catch (error) {
+                if (this.isDuplicateFormDefinitionNameConflict(error)) {
+                    this.log.warn(`Form definition create conflict for name ${formName}; retrying lookup by exact name`)
+                    formDefinition = await this.getFormDefinitionByName(formName)
+                }
+                if (!formDefinition) {
+                    throw error
+                }
+            }
             softAssert(formDefinition, 'Failed to create form definition')
             softAssert(formDefinition?.id, 'Form definition ID is required')
         } else {
             this.log.debug(`Using existing form definition: ${formDefinition.id}`)
         }
+
+        assert(formDefinition, 'Form definition is required')
+        assert(formDefinition.id, 'Form definition ID is required')
         return formDefinition
+    }
+
+    private isDuplicateFormDefinitionNameConflict(error: unknown): boolean {
+        if (!error || typeof error !== 'object') {
+            return false
+        }
+        const err = error as {
+            message?: string
+            status?: number
+            response?: { status?: number; data?: { detailCode?: string; errorCode?: string; message?: string } }
+        }
+        const status = err.response?.status ?? err.status
+        if (status === 409) {
+            return true
+        }
+        const detailCode = err.response?.data?.detailCode ?? err.response?.data?.errorCode
+        if (detailCode === '400.1.409') {
+            return true
+        }
+        const message = String(err.message ?? err.response?.data?.message ?? '')
+        return /another form definition with the same name already exists/i.test(message)
     }
 
     /**
@@ -471,11 +759,9 @@ export class FormService {
         }
 
         for (const instance of existingInstances) {
-            if (!instance.state || !instance.recipients || !instance.standAloneFormUrl) continue
-            const state = instance.state.toUpperCase()
+            if (!instance.recipients || !instance.standAloneFormUrl) continue
             // Only pending instances should show up as active reviews on reviewer accounts.
-            if (state === 'COMPLETED' || state === 'IN_PROGRESS' || state === 'SUBMITTED' || state === 'CANCELLED')
-                continue
+            if (!isPendingFormInstance(instance)) continue
 
             for (const recipient of instance.recipients) {
                 if (!recipient.id) {
@@ -484,7 +770,7 @@ export class FormService {
 
                 const reviewer = reviewerByIdentityId.get(recipient.id)
                 if (reviewer) {
-                    reviewer.addFusionReview(instance.standAloneFormUrl)
+                    reviewer.collections.reviews.addFusionReview(instance.standAloneFormUrl)
                     this.log.debug(`Added existing form instance ${instance.id} to reviewer ${recipient.id} reviews`)
                 }
             }
@@ -502,9 +788,10 @@ export class FormService {
         expire: string,
         fusionAccount: FusionAccount,
         candidates: Candidate[],
-        existingRecipientIds: Set<string>
+        pendingRecipientIds: Set<string>
     ): Promise<number> {
         let newReviewInstancesQueued = 0
+        const reviewPromises: Promise<string | undefined>[] = []
         for (const reviewer of reviewers) {
             const reviewerId = reviewer.identityId
             if (!reviewerId) {
@@ -512,12 +799,11 @@ export class FormService {
                 continue
             }
 
-            const hasPreviousInstance = existingRecipientIds.has(reviewerId)
-            if (hasPreviousInstance) {
-                this.log.debug(`Form instance already exists for reviewer ${reviewerId}`)
-            } else {
-                newReviewInstancesQueued++
+            if (pendingRecipientIds.has(reviewerId)) {
+                this.log.debug(`Reviewer ${reviewerId} already has a pending Fusion review for this account`)
+                continue
             }
+            newReviewInstancesQueued++
 
             const reviewPromise = this.createReviewPromise(
                 formDefinition.id!,
@@ -526,11 +812,14 @@ export class FormService {
                 fusionSourceId,
                 expire,
                 fusionAccount,
-                candidates,
-                hasPreviousInstance
+                candidates
             )
 
-            reviewer.addReviewPromise(reviewPromise)
+            reviewer.collections.reviews.addPromise(reviewPromise)
+            reviewPromises.push(reviewPromise)
+        }
+        if (reviewPromises.length > 0) {
+            await Promise.allSettled(reviewPromises)
         }
         return newReviewInstancesQueued
     }
@@ -545,8 +834,7 @@ export class FormService {
         fusionSourceId: string,
         expire: string,
         fusionAccount: FusionAccount,
-        candidates: Candidate[],
-        hasPreviousInstance: boolean
+        candidates: Candidate[]
     ): Promise<string | undefined> {
         return (async (): Promise<string | undefined> => {
             const formInstance = await this.createFormInstance(
@@ -564,21 +852,13 @@ export class FormService {
 
             this.log.debug(`Created form instance ${formInstance.id} for reviewer ${reviewerId}`)
 
-            await this.sendFormInstanceNotificationIfEnabled(
-                formInstance,
-                fusionAccount,
-                candidates,
-                reviewerId,
-                hasPreviousInstance
-            )
+            await this.sendFormInstanceNotificationIfEnabled(formInstance, fusionAccount)
 
             const url = formInstance.standAloneFormUrl ?? undefined
             if (url) {
                 for (const c of candidates) {
                     if (!c.id) continue
-                    const list = this._pendingReviewUrlsByCandidateId.get(c.id) ?? []
-                    list.push(url)
-                    this._pendingReviewUrlsByCandidateId.set(c.id, list)
+                    this.run.addReviewUrlForCandidate(c.id, url)
                 }
             }
 
@@ -591,39 +871,29 @@ export class FormService {
      */
     private async sendFormInstanceNotificationIfEnabled(
         formInstance: FormInstanceResponseV2025,
-        fusionAccount: FusionAccount,
-        candidates: Candidate[],
-        reviewerId: string,
-        hasPreviousInstance: boolean
+        fusionAccount: FusionAccount
     ): Promise<void> {
-        if (!this.messaging) {
+        if (!this.email) {
             return
         }
 
-        if (hasPreviousInstance) {
-            this.log.debug(
-                `Previous instance existed for reviewer ${reviewerId}; still sending review email for new instance ${formInstance.id}`
-            )
+        if (this.run.isDryRunMode) {
+            this.log.debug(`Skipping review email for form ${formInstance.id} — dry-run mode`)
+            return
         }
 
         try {
-            const managedAccountKey = fusionAccount.managedAccountId
-            const reportAccountId = managedAccountKey
-                ? (this.sources.resolveIscAccountIdForManagedKey(managedAccountKey) ?? managedAccountKey)
-                : undefined
-            await this.messaging.sendFusionEmail(formInstance, {
+            const reportAccountId = fusionAccount.iscAccountId
+            await this.email.sendFusionEmail(formInstance, {
                 accountName: fusionAccount.name || fusionAccount.displayName || 'Unknown',
                 accountSource: fusionAccount.sourceName,
                 sourceType: this.sources.getSourceByNameSafe(fusionAccount.sourceName)?.sourceType,
                 accountId: reportAccountId,
+                isMachine: fusionAccount.isMachine === true,
                 accountEmail: fusionAccount.email,
                 accountAttributes: fusionAccount.attributes as any,
-                candidates: candidates.map((c) => ({
-                    id: c.id,
-                    name: c.name,
-                    attributes: c.attributes,
-                    scores: c.scores,
-                })),
+                fusionMatches: fusionAccount.fusionMatches,
+                maxCandidates: this.fusionMaxCandidatesForForm,
             })
             this.log.debug(`Email notification sent for form ${formInstance.id}`)
         } catch (error) {
@@ -633,32 +903,32 @@ export class FormService {
 
     /** Number of form definitions created during this run */
     public get formsCreated(): number {
-        return this._formsCreated
+        return this.run.formsCreated
     }
 
     /** Number of form definitions found during fetchFormData for this run */
     public get formsFound(): number {
-        return this._formsFound
+        return this.run.formsFound
     }
 
     /** Number of form instances (review assignments) created during this run */
     public get formInstancesCreated(): number {
-        return this._formInstancesCreated
+        return this.run.formInstancesCreated
     }
 
     /** Number of form instances found during fetchFormData for this run */
     public get formInstancesFound(): number {
-        return this._formInstancesFound
+        return this.run.formInstancesFound
     }
 
     /** Number of answered form instances processed in this run */
     public get answeredFormInstancesProcessed(): number {
-        return this._answeredFormInstancesProcessed
+        return this.run.answeredFormInstancesProcessed
     }
 
     /** All finished decisions processed from answered form instances in this run */
     public get finishedFusionDecisions(): FusionDecision[] {
-        return this._finishedFusionDecisions
+        return this.finishedFusionDecisionsValue
     }
 
     /**
@@ -667,70 +937,132 @@ export class FormService {
      * processFusionIdentityDecisions (new-identity/no-match decisions from forms).
      */
     public registerFinishedDecision(decision: FusionDecision, includeInProcessingQueue: boolean = false): void {
-        this._finishedFusionDecisions.push(decision)
+        const enrichedDecision = this.enrichDecisionForReport(decision)
+        this.finishedFusionDecisionsValue.push(enrichedDecision)
+        this.run.addFinishedFusionDecision(enrichedDecision)
         if (!includeInProcessingQueue) return
-        assert(this._fusionIdentityDecisions, 'Fusion identity decisions not fetched')
-        this._fusionIdentityDecisions.push(decision)
+        assert(this.run.fusionIdentityDecisions, 'Fusion identity decisions not fetched')
+        this.run.addDecision(enrichedDecision)
+    }
+
+    /**
+     * Capture the ISC account id on the decision while managed-account caches are still warm.
+     * Report rendering runs after cache clear and must not fall back to composite keys.
+     */
+    private decisionAccountIsMachine(account: FusionDecision['account']): boolean {
+        if (account.isMachine === true) return true
+        const managedKey = account.id
+        if (!managedKey) return false
+        if (this.run.getManagedAccountInfo?.(managedKey)?.isMachine === true) return true
+        return this.run.getFusionAccountByManagedKey?.(managedKey)?.isMachine === true
+    }
+
+    private enrichDecisionAccountIscId(decision: FusionDecision): FusionDecision {
+        const account = decision.account
+        const isMachine = this.decisionAccountIsMachine(account)
+        const accountWithMachine = isMachine ? { ...account, isMachine: true as const } : account
+        const existingId = trimStr(accountWithMachine.iscAccountId)
+        if (isReportableIscAccountId(existingId)) {
+            if (accountWithMachine === account) return decision
+            return { ...decision, account: accountWithMachine }
+        }
+
+        const resolvedId = resolveManagedAccountIscIdForReport(account.id, this.sources, this.run, {
+            identityId: decision.identityId,
+        })
+        if (!isReportableIscAccountId(resolvedId)) {
+            if (accountWithMachine === account) return decision
+            return { ...decision, account: accountWithMachine }
+        }
+
+        return {
+            ...decision,
+            account: {
+                ...accountWithMachine,
+                iscAccountId: resolvedId,
+            },
+        }
+    }
+
+    private enrichDecisionSubmitterName(decision: FusionDecision): FusionDecision {
+        const submitterId = trimStr(decision.submitter?.id)
+        if (!submitterId || submitterId === 'system') return decision
+
+        const currentName = trimStr(decision.submitter?.name)
+        if (currentName && currentName !== submitterId) return decision
+
+        const label = resolveIdentityDocumentDisplayName(this.identities?.getIdentityById?.(submitterId))
+        if (!label || label === submitterId) return decision
+
+        return {
+            ...decision,
+            submitter: {
+                ...decision.submitter,
+                name: label,
+            },
+        }
+    }
+
+    private enrichDecisionForReport(decision: FusionDecision): FusionDecision {
+        return this.enrichDecisionSubmitterName(this.enrichDecisionAccountIscId(decision))
+    }
+
+    /**
+     * Builds a synthetic fusion decision for automatic merge (exact match).
+     * This is the FormService-owned entry point so callers depend on the service,
+     * not on the helper function directly.
+     */
+    public createAutomaticMergeDecision(
+        fusionAccount: FusionAccount,
+        account: Account,
+        identityId: string
+    ): FusionDecision {
+        const sourceType =
+            this.sources.getSourceByNameSafe(fusionAccount.sourceName)?.sourceType ?? SourceType.Authoritative
+        return createAutomaticMergeDecision(fusionAccount, account, identityId, sourceType)
     }
 
     /**
      * Get all fusion identity decisions
      */
-    public get fusionIdentityDecisions(): FusionDecision[] {
-        assert(this._fusionIdentityDecisions, 'Fusion identity decisions not fetched')
-        return this._fusionIdentityDecisions
-    }
-
-    /**
-     * Get fusion decision for a specific identity UID
-     */
     public getFusionIdentityDecision(identityUid: string): FusionDecision | undefined {
-        if (!this._fusionIdentityDecisions) {
+        const decisions = this.run.fusionIdentityDecisions
+        if (decisions.length === 0) {
             return undefined
         }
-        return this._fusionIdentityDecisions.find((decision) => decision.account.id === identityUid)
+        return decisions.find((decision) => decision.account.id === identityUid)
     }
 
     /**
-     * Get assignment fusion decision for an identity ID
+     * Get merge fusion decision for an identity ID
      */
-    public getFusionAssignmentDecision(identityId: string): FusionDecision | undefined {
-        return this.fusionAssignmentDecisionMap.get(identityId)
+    /** Restores merge decisions from a recorded run snapshot for replay. */
+    public seedFinishedFusionDecisions(decisions: FusionDecision[]): void {
+        for (const decision of decisions) {
+            if (!decision.finished) continue
+            this.finishedFusionDecisionsValue.push(decision)
+            this.run.addFinishedFusionDecision(decision)
+            if (!decision.newIdentity && decision.identityId) {
+                this.fusionMergeDecisionMap.set(decision.identityId, decision)
+            }
+            if (decision.newIdentity) {
+                this.run.addDecision(decision)
+            }
+        }
+    }
+
+    public getFusionMergeDecision(identityId: string): FusionDecision | undefined {
+        return this.fusionMergeDecisionMap.get(identityId)
     }
 
     /**
      * Fetch form instances by definition ID
      */
-    public async fetchFormInstancesByDefinitionId(formDefinitionId?: string): Promise<FormInstanceResponseV2025[]> {
-        const { customFormsApi } = this.client
-        const requestParameters: CustomFormsV2025ApiSearchFormInstancesByTenantRequest = {
-            filters: `formDefinitionId eq "${formDefinitionId}"`,
-        }
-
-        const searchFormInstancesByTenant = async () => {
-            const response = await customFormsApi.searchFormInstancesByTenant(requestParameters)
-            const allInstances = response.data ?? []
-            if (!formDefinitionId) {
-                return allInstances
-            }
-
-            const matchingInstances = allInstances.filter((instance) => instance.formDefinitionId === formDefinitionId)
-            const mismatchedCount = allInstances.length - matchingInstances.length
-            if (mismatchedCount > 0) {
-                this.log.warn(
-                    `searchFormInstancesByTenant returned ${mismatchedCount} instance(s) outside requested formDefinitionId=${formDefinitionId}`
-                )
-            }
-            if (allInstances.length === 250) {
-                this.log.warn(
-                    `searchFormInstancesByTenant returned 250 instance(s) for formDefinitionId=${formDefinitionId}; results may be truncated by API page size`
-                )
-            }
-            return matchingInstances
-        }
-
-        const formInstances = await this.client.execute(searchFormInstancesByTenant)
-        return formInstances ?? []
+    public async fetchFormInstancesByDefinitionId(
+        formDefinitionId?: string,
+        onInstancesLoaded?: (delta: number) => void
+    ): Promise<FormInstanceResponseV2025[]> {
+        return this.lifecycle.fetchFormInstancesByDefinitionId(formDefinitionId, onInstancesLoaded)
     }
 
     /**
@@ -740,63 +1072,13 @@ export class FormService {
         formInstanceID: string,
         state: FormInstanceResponseV2025StateV2025
     ): Promise<FormInstanceResponseV2025 | undefined> {
-        const { customFormsApi } = this.client
-
-        const body: { [key: string]: any }[] = [
-            {
-                op: 'replace',
-                path: '/state',
-                value: state,
-            },
-        ]
-
-        const requestParameters: CustomFormsV2025ApiPatchFormInstanceRequest = {
-            formInstanceID,
-            body,
-        }
-
-        const patchFormInstanceState = async () => {
-            const response = await customFormsApi.patchFormInstance(requestParameters)
-            return response.data
-        }
-
-        const formInstance = await this.client.execute(patchFormInstanceState)
-        return formInstance
+        return this.lifecycle.setFormInstanceState(formInstanceID, state)
     }
 
-    /**
-     * Pending (unanswered) form instance URLs by reviewer identityId.
-     * Populated during fetchFormData so reviewers can be updated when we process them.
-     */
-    public get pendingReviewUrlsByReviewerId(): Map<string, string[]> {
-        return this._pendingReviewUrlsByReviewerId
-    }
-
-    /**
-     * Candidate identity IDs from pending (unanswered) form instances.
-     * Populated during fetchFormData so candidate identities can be flagged
-     * with the 'candidate' status during processFusionIdentityDecisions.
-     */
-    public get pendingCandidateIdentityIds(): Set<string> {
-        return this._pendingCandidateIdentityIds
-    }
-
-    /**
-     * Pending (unanswered) form instance URLs by candidate identityId.
-     * Populated during fetchFormData and when new instances are created (URLs added as async creation completes).
-     */
-    public get pendingReviewUrlsByCandidateId(): Map<string, string[]> {
-        return this._pendingReviewUrlsByCandidateId
-    }
-
-    /**
-     * Pending review context keyed by account id referenced in form input.
-     * Includes pending form links, resolved reviewer details, and candidate identity IDs.
-     */
     public get pendingReviewContextByAccountId(): Map<string, PendingReviewAccountContext> {
         const output = new Map<string, PendingReviewAccountContext>()
 
-        for (const [accountId, context] of this._pendingReviewContextByAccountId.entries()) {
+        for (const [accountId, context] of this.pendingReviewContextByAccountIdValue.entries()) {
             const reviewers = Array.from(context.reviewerIds)
                 .map((reviewerId) => getReviewerInfo(reviewerId, this.identities))
                 .filter(Boolean) as PendingReviewReviewerContext[]
@@ -824,10 +1106,7 @@ export class FormService {
      */
     private collectPendingReviewUrlsByReviewer(formInstances: FormInstanceResponseV2025[]): void {
         for (const instance of formInstances) {
-            if (!instance.state) continue
-            const state = instance.state.toUpperCase()
-            if (state === 'COMPLETED' || state === 'IN_PROGRESS' || state === 'SUBMITTED' || state === 'CANCELLED')
-                continue
+            if (!isPendingFormInstance(instance)) continue
             if (!instance.recipients?.length) continue
 
             const accountInfo = extractAccountInfoFromFormInput(instance.formInput)
@@ -839,9 +1118,7 @@ export class FormService {
             for (const recipient of instance.recipients) {
                 if (!recipient.id) continue
                 if (instance.standAloneFormUrl) {
-                    const list = this._pendingReviewUrlsByReviewerId.get(recipient.id) ?? []
-                    list.push(instance.standAloneFormUrl)
-                    this._pendingReviewUrlsByReviewerId.set(recipient.id, list)
+                    this.run.addReviewUrlForReviewer(recipient.id, instance.standAloneFormUrl)
                 }
                 accountContext?.reviewerIds.add(recipient.id)
             }
@@ -850,12 +1127,10 @@ export class FormService {
             // The 'candidates' field is a comma-separated list of identity IDs
             // stored during form creation (see buildFormInput in formBuilder.ts).
             for (const candidateId of candidateIds) {
-                this._pendingCandidateIdentityIds.add(candidateId)
+                this.run.addPendingCandidateId(candidateId)
                 accountContext?.candidateIds.add(candidateId)
                 if (instance.standAloneFormUrl) {
-                    const candList = this._pendingReviewUrlsByCandidateId.get(candidateId) ?? []
-                    candList.push(instance.standAloneFormUrl)
-                    this._pendingReviewUrlsByCandidateId.set(candidateId, candList)
+                    this.run.addReviewUrlForCandidate(candidateId, instance.standAloneFormUrl)
                 }
             }
 
@@ -873,14 +1148,14 @@ export class FormService {
         reviewerIds: Set<string>
         candidateIds: Set<string>
     } {
-        let context = this._pendingReviewContextByAccountId.get(accountId)
+        let context = this.pendingReviewContextByAccountIdValue.get(accountId)
         if (!context) {
             context = {
                 forms: new Map<string, PendingReviewFormContext>(),
                 reviewerIds: new Set<string>(),
                 candidateIds: new Set<string>(),
             }
-            this._pendingReviewContextByAccountId.set(accountId, context)
+            this.pendingReviewContextByAccountIdValue.set(accountId, context)
         }
         return context
     }
@@ -889,11 +1164,14 @@ export class FormService {
      * Process fusion form instances and extract decisions
      */
     private async processFusionFormInstances(formInstances: FormInstanceResponseV2025[]): Promise<void> {
-        assert(this._fusionIdentityDecisions, 'Fusion identity decisions array is not initialized')
-        assert(this.fusionAssignmentDecisionMap, 'Fusion assignment decision map is not initialized')
+        assert(Array.isArray(this.run.fusionIdentityDecisions), 'Fusion identity decisions array is not initialized')
+        assert(this.fusionMergeDecisionMap, 'Fusion merge decision map is not initialized')
         assert(formInstances, 'Form instances array is required')
 
-        const processingResult = this.analyzeFormInstances(formInstances)
+        const processingResult = analyzeFormInstances(formInstances, {
+            log: this.log,
+            hasManagedAccount: (accountId) => this.run.hasManagedAccount(accountId),
+        })
         const accountInfoOverride = this.extractAccountInfoOverride(
             processingResult.accountId,
             processingResult.shouldRemoveAccountFromMap
@@ -903,7 +1181,7 @@ export class FormService {
             processingResult.instancesToProcess,
             accountInfoOverride
         )
-        this._answeredFormInstancesProcessed += processingResult.instancesToProcess.length
+        this.run.answeredFormInstancesProcessed += processingResult.instancesToProcess.length
 
         // Only active (non-deleted) forms should contribute pending review URLs and candidate IDs.
         // A resolved/orphaned form may still have "pending" instances for other reviewers, but those
@@ -915,146 +1193,14 @@ export class FormService {
         }
 
         if (decisionsAdded > 0) {
-            this.log.debug(
-                `Added ${decisionsAdded} fusion decision(s) from ${processingResult.processedCount} processed instance(s)`
-            )
+            const discovered = this.finishedFusionDecisionsValue.slice(-decisionsAdded)
+            const counts = summarizeDecisionCounts(discovered)
+            this.log.detail({
+                action: 'fusion decisions discovered from forms',
+                count: decisionsAdded,
+                decisions: formatDecisionCountsSegment(counts, true),
+            })
         }
-    }
-
-    /**
-     * Analyze form instances to determine which to process and extract metadata
-     */
-    private analyzeFormInstances(formInstances: FormInstanceResponseV2025[]): {
-        instancesToProcess: FormInstanceResponseV2025[]
-        shouldDeleteForm: boolean
-        formDefinitionId: string | undefined
-        accountId: string | undefined
-        processedCount: number
-        /**
-         * Indicates whether the managed account should be removed from the
-         * managedAccountsById map to avoid further processing on next runs.
-         *
-         * Rules:
-         * - While there is no response instance (COMPLETED/IN_PROGRESS/SUBMITTED), the form
-         *   is kept but the managed account is removed from the map so we don't
-         *   try to create another form for it.
-         * - When there's a response instance, the form is deleted and the managed
-         *   account is kept to support decision processing.
-         * - When all instances have been cancelled, the form is deleted and the
-         *   managed account is kept so a new form can be created later if needed.
-         */
-        shouldRemoveAccountFromMap: boolean
-    } {
-        // Default: keep the form until we see a response or learn all instances
-        // were cancelled, in which case we can safely delete the form.
-        let shouldDeleteForm = false
-        let processedCount = 0
-        let formDefinitionId: string | undefined = undefined
-        let accountId: string | undefined = undefined
-        const instancesToProcess: FormInstanceResponseV2025[] = []
-
-        let hasResponseInstance = false
-        let anyInstance = false
-        let allInstancesCancelled = true
-
-        for (const instance of formInstances) {
-            assert(instance, 'Form instance is required')
-            assert(instance.state, 'Form instance state is required')
-
-            formDefinitionId = formDefinitionId || instance.formDefinitionId
-            accountId = accountId || this.extractAccountIdFromInstance(instance)
-
-            anyInstance = true
-
-            // Track high-level state for account/form lifecycle decisions,
-            // and collect only "response" instances for decision processing.
-            switch (instance.state) {
-                case 'COMPLETED':
-                case 'IN_PROGRESS':
-                case 'SUBMITTED':
-                    this.log.debug(`Processing response form instance: ${instance.id}`)
-                    instancesToProcess.push(instance)
-                    processedCount++
-
-                    hasResponseInstance = true
-                    allInstancesCancelled = false
-                    // A single response instance is enough to decide the form's fate.
-                    shouldDeleteForm = true
-                    break
-
-                case 'CANCELLED':
-                    this.log.info(`Form instance ${instance.id} was cancelled`)
-                    processedCount++
-                    // Keep allInstancesCancelled = true only if we *only* see cancelled instances.
-                    break
-
-                default:
-                    // Pending / other non-final states: keep the form, but don't
-                    // add them to processing, as they are not responses yet.
-                    this.log.debug(`Form instance ${instance.id} has state: ${instance.state}, keeping form`)
-                    allInstancesCancelled = false
-                    break
-            }
-
-            // If we've already decided to delete the form due to a response,
-            // no need to continue scanning the rest of the instances.
-            if (shouldDeleteForm && hasResponseInstance) {
-                break
-            }
-        }
-
-        // Check if the managed account still exists - if not, delete the form
-        if (accountId && !this.managedAccountExists(accountId)) {
-            this.log.info(`Managed account ${accountId} no longer exists, marking form for deletion`)
-            shouldDeleteForm = true
-        }
-
-        // If we saw instances and *all* of them were cancelled, we can delete
-        // the form but keep the account so a new form can be issued later.
-        if (anyInstance && allInstancesCancelled) {
-            shouldDeleteForm = true
-        }
-
-        // We only remove the account from the map while we are waiting for a
-        // response: i.e. there is no response instance yet and not all
-        // instances are cancelled (some are still pending / open).
-        const shouldRemoveAccountFromMap = !hasResponseInstance && !allInstancesCancelled
-
-        this.log.debug(
-            `Form analysis result: shouldDeleteForm=${shouldDeleteForm}, ` +
-                `hasResponseInstance=${hasResponseInstance}, allInstancesCancelled=${allInstancesCancelled}, ` +
-                `shouldRemoveAccountFromMap=${shouldRemoveAccountFromMap}`
-        )
-
-        return {
-            instancesToProcess,
-            shouldDeleteForm,
-            formDefinitionId,
-            accountId,
-            processedCount,
-            shouldRemoveAccountFromMap,
-        }
-    }
-
-    /**
-     * Extract account ID from form instance input
-     */
-    private extractAccountIdFromInstance(instance: FormInstanceResponseV2025): string | undefined {
-        const accountInfo = extractAccountInfoFromFormInput(instance.formInput)
-        return accountInfo?.id
-    }
-
-    /**
-     * Check if a managed account is present in this run's source inventory.
-     * Uses managedAccountsAllById (full snapshot), not managedAccountsById (work queue),
-     * because the queue is depleted during fetchFormData when completed forms remove entries.
-     */
-    private managedAccountExists(accountId: string): boolean {
-        const allById = this.sources.managedAccountsAllById
-        if (!allById) {
-            return false
-        }
-        return allById.has(accountId)
     }
 
     /**
@@ -1070,46 +1216,68 @@ export class FormService {
     private extractAccountInfoOverride(
         accountId: string | undefined,
         shouldRemoveAccountFromMap: boolean
-    ): { id: string; name: string; sourceName: string; sourceId?: string; nativeIdentity?: string } | undefined {
+    ):
+        | {
+              id: string
+              iscAccountId?: string
+              isMachine?: boolean
+              name: string
+              sourceName: string
+              sourceId?: string
+              nativeIdentity?: string
+          }
+        | undefined {
         if (!accountId) {
             return undefined
         }
 
-        const workQueue = this.sources.managedAccountsById
-        const allById = this.sources.managedAccountsAllById
+        const normalizedAccountId = normalizeCompositeManagedAccountKey(accountId)
+        if (!normalizedAccountId) {
+            return undefined
+        }
+        const workQueue = this.run.managedAccountsById
         assert(workQueue, 'Managed accounts have not been loaded')
 
-        // Prefer work queue, then full snapshot — another form processed earlier in this
-        // run may have already removed the account from the queue only.
-        const account = workQueue.get(accountId) ?? allById.get(accountId)
-        if (!account) {
-            // Account not in this run's managed inventory, return undefined.
-            // The form will be deleted due to missing account check in analyzeFormInstances.
+        const queueAccount = workQueue.get(normalizedAccountId)
+        const info = queueAccount ? undefined : this.run.getManagedAccountInfo(normalizedAccountId)
+        if (!queueAccount && !info && !this.run.hasManagedAccount(normalizedAccountId)) {
             return undefined
         }
 
-        if (shouldRemoveAccountFromMap) {
-            // Form is still pending (no response and not all cancelled), so remove
-            // the managed account from this run's work queue to avoid duplicate processing.
-            workQueue.delete(accountId)
-            const identityId = account.identityId
-            if (identityId) {
-                const accountIdsForIdentity = this.sources.managedAccountsByIdentityId.get(identityId)
-                if (accountIdsForIdentity) {
-                    accountIdsForIdentity.delete(accountId)
-                    if (accountIdsForIdentity.size === 0) {
-                        this.sources.managedAccountsByIdentityId.delete(identityId)
-                    }
-                }
+        if (shouldRemoveAccountFromMap && this.run.hasManagedAccount(normalizedAccountId) && queueAccount) {
+            const inventoryInfo = this.run.getManagedAccountInfo(normalizedAccountId)
+            const claimIdentityId = queueAccount.identityId ?? inventoryInfo?.identityId
+            this.sources.run.claimAccount(normalizedAccountId, claimIdentityId)
+        }
+
+        if (queueAccount) {
+            return {
+                id: normalizedAccountId,
+                iscAccountId: trimStr(queueAccount.id),
+                ...(queueAccount.isMachine === true ? { isMachine: true } : {}),
+                name: trimStr(queueAccount.name) || '',
+                sourceName: queueAccount.sourceName || '',
+                sourceId: readString(queueAccount, 'sourceId'),
+                nativeIdentity: queueAccount.nativeIdentity ?? undefined,
+            }
+        }
+
+        if (info) {
+            return {
+                id: normalizedAccountId,
+                iscAccountId: trimStr(info.id),
+                ...(info.isMachine === true ? { isMachine: true } : {}),
+                name: info.name,
+                sourceName: info.sourceName,
+                sourceId: info.sourceId,
+                nativeIdentity: info.nativeIdentity,
             }
         }
 
         return {
-            id: accountId,
-            name: trimStr(account.name) || '',
-            sourceName: account.sourceName || '',
-            sourceId: readString(account, 'sourceId'),
-            nativeIdentity: account.nativeIdentity ?? undefined,
+            id: normalizedAccountId,
+            name: '',
+            sourceName: '',
         }
     }
 
@@ -1120,7 +1288,15 @@ export class FormService {
     private async createDecisionsFromInstances(
         instancesToProcess: FormInstanceResponseV2025[],
         accountInfoOverride:
-            | { id: string; name: string; sourceName: string; sourceId?: string; nativeIdentity?: string }
+            | {
+                  id: string
+                  iscAccountId?: string
+                  isMachine?: boolean
+                  name: string
+                  sourceName: string
+                  sourceId?: string
+                  nativeIdentity?: string
+              }
             | undefined
     ): Promise<number> {
         let decisionsAdded = 0
@@ -1132,29 +1308,25 @@ export class FormService {
                 continue
             }
 
+            // Older form definitions may not capture `sourceType` in their form input.
+            // Resolve it from the managed source so reporting, logging, and no-match
+            // handling classify the decision against the right source type.
+            if (!decision.sourceType) {
+                decision.sourceType = this.sources.getSourceByNameSafe(decision.account.sourceName)?.sourceType
+            }
+
             if (decision.finished) {
                 this.registerFinishedDecision(decision, decision.newIdentity)
                 if (!decision.newIdentity) {
-                    this.fusionAssignmentDecisionMap!.set(decision.identityId!, decision)
+                    this.fusionMergeDecisionMap!.set(decision.identityId!, decision)
                 }
 
                 decisionsAdded++
-                this.logFusionDecision(decision)
+                logFusionDecisionDiscovered(this.log, decision)
             }
         }
 
         return decisionsAdded
-    }
-
-    /**
-     * Log fusion decision details
-     */
-    private logFusionDecision(decision: FusionDecision): void {
-        const decisionType = decision.newIdentity ? 'new identity' : `link to ${decision.identityId}`
-        this.log.debug(
-            `Processed fusion decision for account ${decision.account.id}, reviewer ${decision.submitter.id}, ` +
-                `decision: ${decisionType}`
-        )
     }
 
     /**
@@ -1163,255 +1335,151 @@ export class FormService {
     private async buildFusionFormDefinition(
         formName: string,
         fusionAccount: FusionAccount,
-        candidates: Candidate[]
+        candidates: Candidate[],
+        formLocale: string
     ): Promise<FormDefinitionResponseV2025 | undefined> {
+        const body = this.composeFusionFormDefinitionBody(fusionAccount, candidates, formLocale)
+        if (!body) {
+            return
+        }
+
+        const owner = this.sources.fusionSourceOwner
+        assert(owner, 'Form owner is required')
+        assert(owner.id, 'Form owner ID is required')
+        assert(owner.type, 'Form owner type is required')
+
+        const formDefinition: CustomFormsV2025ApiCreateFormDefinitionRequest = {
+            body: {
+                name: formName,
+                description: body.description,
+                owner,
+                formElements: body.formFields,
+                formInput: body.formInputs,
+                formConditions: body.formConditions as any,
+            },
+        }
+
+        if (this.localizationEnabled) {
+            this.log.info(
+                `Creating fusion form definition "${formName}" with locale ${body.formLocale}; ` +
+                    `toggle label="${body.sampleToggleLabel ?? 'n/a'}"`
+            )
+        }
+
+        return await this.createFormDefinition(formDefinition)
+    }
+
+    private async refreshFusionFormDefinition(
+        formDefinitionId: string,
+        fusionAccount: FusionAccount,
+        candidates: Candidate[],
+        formLocale: string
+    ): Promise<FormDefinitionResponseV2025> {
+        const body = this.composeFusionFormDefinitionBody(fusionAccount, candidates, formLocale)
+        assert(body, 'Form definition body is required to refresh localization')
+
+        return this.lifecycle.patchFormDefinition(formDefinitionId, [
+            { op: 'replace', path: '/description', value: body.description },
+            { op: 'replace', path: '/formElements', value: body.formFields },
+            { op: 'replace', path: '/formInput', value: body.formInputs },
+            { op: 'replace', path: '/formConditions', value: body.formConditions },
+        ])
+    }
+
+    private composeFusionFormDefinitionBody(
+        fusionAccount: FusionAccount,
+        candidates: Candidate[],
+        formLocale: string
+    ):
+        | {
+              description: string
+              formFields: ReturnType<typeof buildFormFields>
+              formInputs: ReturnType<typeof buildFormInputs>
+              formConditions: ReturnType<typeof buildFormConditions>
+              formLocale: string
+              sampleToggleLabel?: string
+          }
+        | undefined {
         if (candidates.length > this.fusionMaxCandidatesForForm) {
             this.log.error(
                 `Candidates must be less than or equal to ${this.fusionMaxCandidatesForForm} (fusionMaxCandidatesForForm)`
             )
             return
         }
-        const sourceType =
-            this.sources.getSourceByNameSafe(fusionAccount.sourceName)?.sourceType ?? SourceType.Authoritative
-        const formFields = buildFormFields(fusionAccount, candidates, this.fusionFormAttributes, sourceType)
-        const formInputs = buildFormInputs(fusionAccount, candidates, this.fusionFormAttributes)
+        const source = this.sources.getSourceByNameSafe(fusionAccount.sourceName)
+        const sourceType = source?.sourceType ?? SourceType.Authoritative
+        const orphanProcessingMode = source?.config?.orphanProcessingMode
+        const formFields = buildFormFields(
+            fusionAccount,
+            candidates,
+            this.fusionFormAttributes,
+            sourceType,
+            formLocale,
+            orphanProcessingMode
+        )
+        const formInputs = buildFormInputs(
+            fusionAccount,
+            candidates,
+            this.fusionFormAttributes,
+            formLocale,
+            this.urlContext,
+            sourceType,
+            orphanProcessingMode
+        )
         const formConditions = buildFormConditions(candidates, this.fusionFormAttributes)
-        const owner = getFormOwner(this.sources)
 
-        // Validate form definition components before creating
         this.log.debug(
             `Form definition validation: fields=${formFields.length}, inputs=${formInputs.length}, conditions=${formConditions.length}`
         )
 
         assert(formFields && formFields.length > 0, 'Form fields must not be empty')
         assert(formInputs && formInputs.length > 0, 'Form inputs must not be empty')
-        assert(owner, 'Form owner is required')
-        assert(owner.id, 'Form owner ID is required')
-        assert(owner.type, 'Form owner type is required')
 
-        // Warn if form definition is very large (may cause API issues)
         if (formConditions.length > 500) {
             this.log.warn(`Form has ${formConditions.length} conditions - this may cause API performance issues`)
         }
 
-        const formDefinition: CustomFormsV2025ApiCreateFormDefinitionRequest = {
-            body: {
-                name: formName,
-                description:
-                    'Review potential matching identity and decide whether to create a new identity or link to an existing one',
-                owner,
-                formElements: formFields,
-                formInput: formInputs,
-                formConditions: formConditions as any,
-            },
+        return {
+            description: buildFormDefinitionDescription(formLocale, this.localizationEnabled),
+            formFields,
+            formInputs,
+            formConditions,
+            formLocale,
+            sampleToggleLabel: readNewIdentityToggleLabel(formFields),
         }
-
-        return await this.createForm(formDefinition)
-    }
-
-    /**
-     * Add form to deletion queue
-     */
-    private addFormToDelete(formDefinitionId: string): void {
-        // Avoid double-queueing the same definition id (processFusionFormInstances can hit multiple paths)
-
-        this.formsToDelete.add(formDefinitionId)
-    }
-
-    private kickoffFormDeleteWorkers(): void {
-        while (
-            this.activeFormDeleteWorkers < this.formDeleteQueueConcurrency &&
-            this.formDeleteQueue.length > 0
-        ) {
-            this.activeFormDeleteWorkers++
-            const workerPromise = this.runFormDeleteWorker()
-
-            // eslint-disable-next-line prefer-const
-            let trackedPromise: Promise<void> = workerPromise.finally(() => {
-                // Keep worker accounting + task tracking in one finally block so awaitPendingDeleteOperations
-                // always observes a consistent view, even when deletion throws.
-                this.activeFormDeleteWorkers--
-                this.pendingFormDeleteTasks.delete(trackedPromise)
-                if (this.formDeleteQueue.length > 0) {
-                    this.kickoffFormDeleteWorkers()
-                }
-            })
-            this.pendingFormDeleteTasks.add(trackedPromise)
-        }
-    }
-
-    private async runFormDeleteWorker(): Promise<void> {
-        while (this.formDeleteQueue.length > 0) {
-            const formId = this.formDeleteQueue.shift()
-            if (!formId) {
-                continue
-            }
-            try {
-                await this.deleteForm(formId)
-            } finally {
-                this.queuedFormDeleteIds.delete(formId)
-            }
-        }
-    }
-
-    private isFormDefinitionStale(form: FormDefinitionResponseV2025): boolean {
-        const timestamp = this.readFormDefinitionTimestamp(form)
-        if (!timestamp) return false
-
-        const cutoffMs = Date.now() - this.fusionFormExpirationDays * 24 * 60 * 60 * 1000
-        return timestamp.getTime() < cutoffMs
-    }
-
-    private readFormDefinitionTimestamp(form: FormDefinitionResponseV2025): Date | undefined {
-        const rawTimestamp =
-            readUnknown(form, 'modified') ??
-            readUnknown(form, 'modifiedAt') ??
-            readUnknown(form, 'created') ??
-            readUnknown(form, 'createdAt')
-
-        if (!rawTimestamp) {
-            this.log.warn(`Form definition ${form.id || 'unknown'} missing timestamp fields; skipping stale check`)
-            return undefined
-        }
-
-        const parsed = new Date(String(rawTimestamp))
-        if (Number.isNaN(parsed.getTime())) {
-            this.log.warn(`Form definition ${form.id || 'unknown'} has invalid timestamp "${String(rawTimestamp)}"`)
-            return undefined
-        }
-
-        return parsed
     }
 
     // ------------------------------------------------------------------------
-    // Form API Operations
+    // Lifecycle delegators (logic in formLifecycle.ts)
     // ------------------------------------------------------------------------
 
-    /**
-     * Fetch forms by name pattern
-     */
-    private async fetchFormsByName(namePattern: string): Promise<FormDefinitionResponseV2025[]> {
-        assert(namePattern, 'Form name pattern is required')
-        assert(this.client, 'Client service is required')
-
-        const { customFormsApi } = this.client
-        assert(customFormsApi, 'Custom forms API is required')
-
-        const requestParameters: CustomFormsV2025ApiSearchFormDefinitionsByTenantRequest = {
-            filters: `name sw "${namePattern}"`,
-        }
-
-        this.log.debug(`Fetching forms with name pattern: ${namePattern}`)
-        const searchFormDefinitionsByTenant = async (
-            params: CustomFormsV2025ApiSearchFormDefinitionsByTenantRequest
-        ) => {
-            const response = await customFormsApi.searchFormDefinitionsByTenant(params)
-            return {
-                data: response.data?.results ?? [],
-            }
-        }
-
-        const forms = await this.client.paginate(
-            searchFormDefinitionsByTenant,
-            requestParameters,
-            undefined,
-            'FormService>fetchFormsByName searchFormDefinitionsByTenant'
-        )
-        this.log.debug(`Found ${forms.length} form(s) matching pattern: ${namePattern}`)
-        return forms
+    private async findFormDefinitionsByName(namePattern: string): Promise<FormDefinitionResponseV2025[]> {
+        return this.lifecycle.findFormDefinitionsByName(namePattern)
     }
 
-    /**
-     * Find form definition by exact name
-     */
-    private async findFormDefinitionByName(formName: string): Promise<FormDefinitionResponseV2025 | undefined> {
-        assert(formName, 'Form name is required')
-        assert(this.client, 'Client service is required')
-
-        const { customFormsApi } = this.client
-        assert(customFormsApi, 'Custom forms API is required')
-
-        const requestParameters: CustomFormsV2025ApiSearchFormDefinitionsByTenantRequest = {
-            filters: `name eq "${formName}"`,
-        }
-
-        this.log.debug(`Searching for form definition with exact name: ${formName}`)
-        const searchFormDefinitionsByTenant = async (
-            params: CustomFormsV2025ApiSearchFormDefinitionsByTenantRequest
-        ) => {
-            const response = await customFormsApi.searchFormDefinitionsByTenant(params)
-            return {
-                data: response.data?.results ?? [],
-            }
-        }
-
-        const forms = await this.client.paginate(
-            searchFormDefinitionsByTenant,
-            requestParameters,
-            undefined,
-            'FormService>findFormDefinitionByName searchFormDefinitionsByTenant'
-        )
-        const form = forms.find((f) => f.name === formName)
-        if (form) {
-            this.log.debug(`Found existing form definition: ${form.id}`)
-        } else {
-            this.log.debug(`No form definition found with name: ${formName}`)
-        }
-        return form
+    private async getFormDefinitionByName(formName: string): Promise<FormDefinitionResponseV2025 | undefined> {
+        return this.lifecycle.getFormDefinitionByName(formName)
     }
 
-    /**
-     * Create a form definition
-     */
-    private async createForm(
+    /** Full definition for an id, or undefined when it no longer exists (stale search result). */
+    private async getFormDefinitionByKeySafe(
+        formDefinitionId: string
+    ): Promise<FormDefinitionResponseV2025 | undefined> {
+        try {
+            return await this.lifecycle.getFormDefinitionByKey(formDefinitionId)
+        } catch (error) {
+            const detail = error instanceof Error ? error.message : String(error)
+            this.log.debug(`Could not fetch form definition ${formDefinitionId}: ${detail}`)
+            return undefined
+        }
+    }
+
+    private async createFormDefinition(
         form: CustomFormsV2025ApiCreateFormDefinitionRequest
     ): Promise<FormDefinitionResponseV2025> {
-        assert(form, 'Form definition request is required')
-        assert(form.body, 'Form definition body is required')
-        assert(form.body.name, 'Form name is required')
-        assert(this.client, 'Client service is required')
-
-        const { customFormsApi } = this.client
-        assert(customFormsApi, 'Custom forms API is required')
-
-        this.log.debug(`Creating form definition: ${form.body.name}`)
-        this.log.debug(
-            `Form has ${form.body.formElements?.length || 0} elements, ${form.body.formInput?.length || 0} inputs, ${form.body.formConditions?.length || 0} conditions`
-        )
-
-        const createFormDefinition = async () => {
-            try {
-                this.log.debug(`Calling customFormsApi.createFormDefinition...`)
-                const response = await customFormsApi.createFormDefinition(form)
-                this.log.debug(`API call completed, processing response...`)
-                return response.data
-            } catch (error: any) {
-                this.log.error(`Error creating form definition: ${error}`)
-                // Log more details about the error including response body
-                if (error?.response?.data) {
-                    this.log.error(`API error response: ${JSON.stringify(error.response.data)}`)
-                }
-                if (error instanceof Error) {
-                    this.log.error(`Error message: ${error.message}`)
-                    this.log.error(`Error stack: ${error.stack}`)
-                }
-                throw error
-            }
-        }
-
-        this.log.debug(`Executing form creation through client...`)
-        const formInstance = await this.client.execute(createFormDefinition)
-        assert(formInstance, 'Failed to create form definition')
-        assert(formInstance.id, 'Form definition ID is missing')
-
-        this.log.debug(`Form definition created successfully: ${formInstance.id}`)
-        this._formsCreated++
-        return formInstance
+        return this.lifecycle.createFormDefinition(form)
     }
 
-    /**
-     * Create a form instance
-     */
     private async createFormInstance(
         formDefinitionId: string,
         formInput: { [key: string]: any },
@@ -1419,66 +1487,25 @@ export class FormService {
         sourceId: string,
         expire: string
     ): Promise<FormInstanceResponseV2025> {
-        assert(formDefinitionId, 'Form definition ID is required')
-        assert(formInput, 'Form input is required')
-        assert(recipientList, 'Recipient list is required')
-        assert(recipientList.length > 0, 'At least one recipient is required')
-        assert(sourceId, 'Source ID is required')
-        assert(expire, 'Expiration date is required')
-        assert(this.client, 'Client service is required')
+        return this.lifecycle.createFormInstance(formDefinitionId, formInput, recipientList, sourceId, expire)
+    }
 
-        const { customFormsApi } = this.client
-        assert(customFormsApi, 'Custom forms API is required')
+    private isFormDefinitionStale(form: FormDefinitionResponseV2025): boolean {
+        return this.lifecycle.isFormDefinitionStale(form)
+    }
 
-        this.log.debug(
-            `Creating form instance for definition ${formDefinitionId} with ${recipientList.length} recipient(s)`
-        )
-        const recipients: FormInstanceRecipientV2025[] = recipientList.map((x) => ({ id: x, type: 'IDENTITY' }))
-        const createdBy: FormInstanceCreatedByV2025 = {
-            id: sourceId,
-            type: 'SOURCE',
-        }
+    private addFormToDelete(formDefinitionId: string): void {
+        this.lifecycle.addFormToDelete(formDefinitionId)
+    }
 
-        const body: CreateFormInstanceRequestV2025 = {
-            formDefinitionId,
-            recipients,
-            createdBy,
-            expire,
-            formInput,
-            standAloneForm: true,
-        }
-
-        const requestParameters: CustomFormsV2025ApiCreateFormInstanceRequest = {
-            body,
-        }
-
-        const createFormInstanceCall = async () => {
-            const response = await customFormsApi.createFormInstance(requestParameters)
-            return response.data
-        }
-
-        const response = await this.client.execute(createFormInstanceCall)
-        assert(response, 'Failed to create form instance')
-        this.log.debug(`Form instance created successfully: ${response.id || 'unknown'}`)
-        this._formInstancesCreated++
-        return response
+    private kickoffFormDeleteWorkers(): void {
+        this.lifecycle.kickoffFormDeleteWorkers()
     }
 
     /**
      * Delete a form definition
      */
-    private async deleteForm(formDefinitionID: string): Promise<void> {
-        assert(formDefinitionID, 'Form definition ID is required')
-        assert(this.client, 'Client service is required')
-
-        const { customFormsApi } = this.client
-        assert(customFormsApi, 'Custom forms API is required')
-
-        this.log.debug(`Deleting form definition: ${formDefinitionID}`)
-        const deleteFormDefinition = async () => {
-            await customFormsApi.deleteFormDefinition({ formDefinitionID })
-        }
-        await this.client.execute(deleteFormDefinition)
-        this.log.debug(`Form definition deleted successfully: ${formDefinitionID}`)
+    public async deleteFormDefinition(formDefinitionId: string): Promise<void> {
+        return this.lifecycle.deleteFormDefinition(formDefinitionId)
     }
 }

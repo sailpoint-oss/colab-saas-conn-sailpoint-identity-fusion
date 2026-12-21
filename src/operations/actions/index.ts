@@ -5,9 +5,11 @@ import { reportAction } from './reportAction'
 import { fusionAction } from './fusionAction'
 import { correlateAction } from './correlateAction'
 import { reviewerAction } from './reviewerAction'
+import { resetAction } from './resetAction'
+import { FusionAction } from '../../model/fusionAction'
 import { ActionChange } from './types'
 
-export { reportAction, fusionAction, correlateAction }
+
 
 const ACTION_HANDLERS: Record<
     string,
@@ -18,6 +20,7 @@ const ACTION_HANDLERS: Record<
     correlated: correlateAction,
     correlate: correlateAction,
     reviewer: reviewerAction,
+    [FusionAction.Reset]: resetAction,
 }
 
 /**

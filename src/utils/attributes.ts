@@ -1,19 +1,10 @@
+import { AccountV2025 as Account } from 'sailpoint-api-client'
 import { hasValue, isDefined, missing, readUnknown, trimStr } from './safeRead'
 
 /**
  * Attribute utility functions for picking, filtering, and transforming attributes.
  * Provides a consistent interface for attribute manipulation across services.
  */
-
-// ============================================================================
-// Types
-// ============================================================================
-
-export type AttributeValue = string | number | boolean | null | undefined | object | any[]
-
-export interface AttributeBag {
-    [key: string]: AttributeValue
-}
 
 // ============================================================================
 // Attribute Picking
@@ -118,18 +109,13 @@ export function toLowerFirstChar(str: string | null | undefined): string {
 }
 
 /**
- * Converts the first character of a string to uppercase.
+ * Capitalizes the first letter of a string.
  * Returns the original string if empty or null.
  */
-export function toUpperFirstChar(str: string | null | undefined): string {
+export function capitalizeFirst(str: string | null | undefined): string {
     if (!str) return str ?? ''
     return str.charAt(0).toUpperCase() + str.slice(1)
 }
-
-/**
- * Alias for toUpperFirstChar - capitalizes the first letter of a string
- */
-export const capitalizeFirst = toUpperFirstChar
 
 // ============================================================================
 // Attribute Merging
@@ -199,9 +185,26 @@ export function extractStringOrDefault(attributes: Record<string, any>, key: str
 export function extractBoolean(attributes: Record<string, any>, key: string): boolean | undefined {
     const value = getAttributeValue(attributes, key)
     if (typeof value === 'boolean') return value
-    if (value === 'true') return true
-    if (value === 'false') return false
+    if (value === 'true' || value === 'True') return true
+    if (value === 'false' || value === 'False') return false
+    if (value === 1 || value === '1') return true
+    if (value === 0 || value === '0') return false
+    if (typeof value === 'string') {
+        const normalized = value.trim().toLowerCase()
+        if (normalized === 'on' || normalized === 'yes') return true
+        if (normalized === 'off' || normalized === 'no') return false
+    }
     return undefined
+}
+
+/** True when a raw platform value clearly means "enabled" even if {@link extractBoolean} cannot parse it. */
+export function rawLooksEnabled(value: unknown): boolean {
+    if (value === true || value === 1 || value === '1') return true
+    if (typeof value === 'string') {
+        const normalized = value.trim().toLowerCase()
+        return normalized === 'true' || normalized === 'on' || normalized === 'yes' || normalized === 'enabled'
+    }
+    return false
 }
 
 /**
@@ -240,14 +243,15 @@ export function extractArray<T = any>(attributes: Record<string, any>, key: stri
  * toSetFromAttribute(null, 'tags')
  * // Returns: Set()
  */
-export function toSetFromAttribute(attributes: Record<string, any> | null | undefined, key: string): Set<string> {
-    const raw = attributes?.[key]
-    const arr = Array.isArray(raw) ? raw : []
+export function extractObjectIdentifierValue(item: object): string | undefined {
+    const pick = readUnknown(item, 'id') ?? readUnknown(item, 'value') ?? readUnknown(item, 'name')
+    return hasValue(pick) ? String(pick) : undefined
+}
 
-    // Normalize common ISC representations:
-    // - string[] (plain multi-valued attributes)
-    // - { id: string }[] (entitlement references often come back as objects)
-    // - { value: string }[] / { name: string }[] (other SDK shapes)
+/**
+ * Normalizes an array of potentially mixed-type values (primitives and objects) into strings.
+ */
+function normalizeArrayItems(arr: any[]): string[] {
     const normalized: string[] = []
     for (const item of arr) {
         if (missing(item)) continue
@@ -256,17 +260,22 @@ export function toSetFromAttribute(attributes: Record<string, any> | null | unde
             continue
         }
         if (typeof item === 'object') {
-            const id = readUnknown(item, 'id')
-            const value = readUnknown(item, 'value')
-            const name = readUnknown(item, 'name')
-            const pick = id ?? value ?? name
-            if (hasValue(pick)) {
-                normalized.push(String(pick))
-            }
+            const val = extractObjectIdentifierValue(item)
+            if (val !== undefined) normalized.push(val)
         }
     }
+    return normalized
+}
 
-    return new Set(normalized)
+export function toSetFromAttribute(attributes: Record<string, any> | null | undefined, key: string): Set<string> {
+    const raw = attributes?.[key]
+    const arr = Array.isArray(raw) ? raw : []
+
+    // Normalize common ISC representations:
+    // - string[] (plain multi-valued attributes)
+    // - { id: string }[] (entitlement references often come back as objects)
+    // - { value: string }[] / { name: string }[] (other SDK shapes)
+    return new Set(normalizeArrayItems(arr))
 }
 
 /**
@@ -277,32 +286,14 @@ export function toSetFromAttribute(attributes: Record<string, any> | null | unde
 export function normalizeActionTokens(raw: unknown): string[] {
     if (missing(raw)) return []
     if (Array.isArray(raw)) {
-        const out: string[] = []
-        for (const item of raw) {
-            if (missing(item)) continue
-            if (typeof item === 'string' || typeof item === 'number' || typeof item === 'boolean') {
-                out.push(String(item))
-                continue
-            }
-            if (typeof item === 'object') {
-                const id = readUnknown(item, 'id')
-                const value = readUnknown(item, 'value')
-                const name = readUnknown(item, 'name')
-                const pick = id ?? value ?? name
-                if (hasValue(pick)) out.push(String(pick))
-            }
-        }
-        return out
+        return normalizeArrayItems(raw)
     }
     if (typeof raw === 'string' || typeof raw === 'number' || typeof raw === 'boolean') {
         return [String(raw)]
     }
     if (typeof raw === 'object') {
-        const id = readUnknown(raw, 'id')
-        const value = readUnknown(raw, 'value')
-        const name = readUnknown(raw, 'name')
-        const pick = id ?? value ?? name
-        return hasValue(pick) ? [String(pick)] : []
+        const val = extractObjectIdentifierValue(raw as object)
+        return val !== undefined ? [val] : []
     }
     return []
 }
@@ -361,3 +352,33 @@ export function buildAccountIdentifier(
 function trimOrUndefined(value: string | null | undefined): string | undefined {
     return trimStr(value)
 }
+
+// SDK Account attribute helpers
+
+/** Normalized attributes type: SDK `Account.attributes` coerced from `{[k:string]: any} | null` to a non-null Record. */
+type AccountAttributes = Record<string, unknown>
+
+/**
+ * Safely reads an SDK Account's attributes, returning an empty record when null/undefined.
+ * Use this to avoid repeated `account.attributes ?? {}` handling and to treat attributes as `Record<string, unknown>`.
+ */
+function getAccountAttributes(account: Account): AccountAttributes {
+    return (account.attributes ?? {}) as AccountAttributes
+}
+
+/**
+ * Reads a single attribute from an SDK Account, returning `undefined` when the attribute
+ * is missing, null, or the account has no attributes.
+ */
+export function getAccountAttribute(account: Account, name: string): unknown {
+    return getAccountAttributes(account)[name]
+}
+
+/**
+ * Reads a string attribute from an SDK Account, returning `undefined` for non-string values.
+ */
+export function getAccountStringAttribute(account: Account, name: string): string | undefined {
+    const value = getAccountAttribute(account, name)
+    return typeof value === 'string' ? value : undefined
+}
+

@@ -1,10 +1,13 @@
 import {
+    tenantSlugFromBaseurl,
+    UNKNOWN_TENANT_SLUG,
     getUIOriginFromBaseUrl,
     buildIdentityUrl,
     buildIdentityAccountsUrl,
     buildSourceUrl,
     buildSourceAccountsUrl,
     buildAccountUrl,
+    buildAccountManagementUrl,
     buildWorkflowUrl,
     buildFormDefinitionUrl,
     isValidUrl,
@@ -16,6 +19,22 @@ import {
 describe('url', () => {
     const apiBase = 'https://acme.api.identitynow.com'
     const uiOrigin = 'https://acme.identitynow.com'
+
+    describe('tenantSlugFromBaseurl', () => {
+        it('returns first hostname label for standard ISC API URL', () => {
+            expect(tenantSlugFromBaseurl('https://acme.api.identitynow.com')).toBe('acme')
+        })
+
+        it('sanitizes IPv4 hostnames', () => {
+            expect(tenantSlugFromBaseurl('https://10.0.0.1/v3')).toBe('10_0_0_1')
+        })
+
+        it('returns unknown-tenant for empty or invalid baseurl', () => {
+            expect(tenantSlugFromBaseurl(undefined)).toBe(UNKNOWN_TENANT_SLUG)
+            expect(tenantSlugFromBaseurl('')).toBe(UNKNOWN_TENANT_SLUG)
+            expect(tenantSlugFromBaseurl('not-a-url')).toBe(UNKNOWN_TENANT_SLUG)
+        })
+    })
 
     describe('getUIOriginFromBaseUrl', () => {
         it('should convert api. subdomain to UI origin', () => {
@@ -81,6 +100,23 @@ describe('url', () => {
         })
     })
 
+    describe('buildAccountManagementUrl', () => {
+        it('builds a human-accounts URL when the account is not a machine account', () => {
+            expect(buildAccountManagementUrl(uiOrigin, 'acc-1')).toBe(
+                `${uiOrigin}/ui/a/admin/accounts-management/human-accounts/acc-1`
+            )
+            expect(buildAccountManagementUrl(uiOrigin, 'acc-1', false)).toBe(
+                `${uiOrigin}/ui/a/admin/accounts-management/human-accounts/acc-1`
+            )
+        })
+
+        it('builds a machine-accounts URL when the account is a machine account', () => {
+            expect(buildAccountManagementUrl(uiOrigin, 'acc-1', true)).toBe(
+                `${uiOrigin}/ui/a/admin/accounts-management/machine-accounts/acc-1`
+            )
+        })
+    })
+
     describe('buildWorkflowUrl', () => {
         it('should build workflow URL', () => {
             const url = buildWorkflowUrl(uiOrigin, 'wf-1')
@@ -135,6 +171,35 @@ describe('url', () => {
             expect(ctx.identity('id1')).toBe(`${uiOrigin}/ui/a/admin/identities/id1/details/attributes`)
             expect(ctx.source('src1')).toBe(`${uiOrigin}/ui/a/admin/connections/sources/src1`)
             expect(ctx.account('acc1')).toBe(`${uiOrigin}/ui/a/admin/accounts/acc1`)
+            expect(ctx.humanAccount('acc1')).toBe(`${uiOrigin}/ui/a/admin/accounts-management/human-accounts/acc1`)
+            expect(ctx.accountManagement('acc1', true)).toBe(
+                `${uiOrigin}/ui/a/admin/accounts-management/machine-accounts/acc1`
+            )
+        })
+    })
+
+    describe('url builders', () => {
+        const origin = 'https://tenant.identitynow.com'
+
+        it.each([
+            ['identity', buildIdentityUrl, `${origin}/ui/a/admin/identities/id-1/details/attributes`],
+            ['identityAccounts', buildIdentityAccountsUrl, `${origin}/ui/a/admin/identities/id-1/accounts`],
+            ['source', buildSourceUrl, `${origin}/ui/a/admin/connections/sources/id-1`],
+            ['sourceAccounts', buildSourceAccountsUrl, `${origin}/ui/a/admin/connections/sources/id-1/accounts`],
+            ['account', buildAccountUrl, `${origin}/ui/a/admin/accounts/id-1`],
+            ['workflow', buildWorkflowUrl, `${origin}/ui/a/admin/workflows/id-1`],
+            ['form', buildFormDefinitionUrl, `${origin}/ui/a/admin/forms/id-1`],
+        ])('builds %s URL', (_label, fn, expected) => {
+            expect((fn as any)(origin, 'id-1')).toBe(expected)
+        })
+
+        it('encodes IDs', () => {
+            expect(buildIdentityUrl(origin, 'a/b')).toBe(`${origin}/ui/a/admin/identities/a%2Fb/details/attributes`)
+        })
+
+        it('returns undefined when origin or id is missing', () => {
+            expect(buildIdentityUrl(undefined, 'id-1')).toBeUndefined()
+            expect(buildIdentityUrl(origin, undefined)).toBeUndefined()
         })
     })
 })

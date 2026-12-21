@@ -1,15 +1,40 @@
 /**
  * connector-spec.json -> Attribute Mapping Settings -> Attribute Mapping Definitions
  */
-import type { FusionConfigBuild } from '../types'
-import { AttributeMergeMode } from '../../../model/config'
+import {
+    AttributeMergeMode,
+    type AttributeMappingDefinitionsSection,
+    type AttributeMap,
+    type DefaultAttributeMergeMode,
+} from '../../../model/config'
 
 export const connectorSpecInitialValues = {
-    attributeMerge: AttributeMergeMode.First,
+    attributeMerge: AttributeMergeMode.MainAccount,
 } as const
 
-export const runtimeDefaults = {} as const
+export const runtimeDefaults = {
+    attributeMerge: connectorSpecInitialValues.attributeMerge,
+} as const
 
-export function applySettings(config: FusionConfigBuild): void {
-    config.attributeMaps = config.attributeMaps ?? []
+const defaultAttributeMergeModes = new Set<unknown>([
+    AttributeMergeMode.MainAccount,
+    AttributeMergeMode.OriginAccount,
+    AttributeMergeMode.First,
+    AttributeMergeMode.List,
+    AttributeMergeMode.Concatenate,
+])
+
+export function readSettings(raw: Record<string, unknown>): AttributeMappingDefinitionsSection {
+    const rawAttributeMerge = raw.attributeMerge
+    const attributeMerge =
+        rawAttributeMerge === undefined
+            ? runtimeDefaults.attributeMerge
+            : defaultAttributeMergeModes.has(rawAttributeMerge)
+              ? (rawAttributeMerge as DefaultAttributeMergeMode)
+              : AttributeMergeMode.First
+
+    return {
+        attributeMerge,
+        attributeMaps: (raw.attributeMaps as AttributeMap[]) ?? [],
+    }
 }

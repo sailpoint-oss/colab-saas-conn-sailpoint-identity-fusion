@@ -1,4 +1,5 @@
 import { SourceType } from '../../model/config'
+import type { FusionReportBlend } from '../../model/fusionReportBlend'
 
 // ============================================================================
 // Type Definitions — Fusion Report
@@ -39,9 +40,16 @@ export type FusionReportMatch = {
     /** Whether this candidate is considered a match overall */
     isMatch: boolean
     /** Candidate source used for downstream diagnostics/reporting. */
-    candidateType?: 'identity' | 'new-unmatched'
-    /** True when every configured rule scored 100 with none skipped (exact attribute match). */
+    candidateType?: 'identity' | 'deferred'
+    /**
+     * True when every configured rule scored 100 with none skipped (exact attribute match).
+     * @deprecated Use auto or manual instead.
+     */
     exact?: boolean
+    /** True when the candidate meets the automatic merge score threshold. */
+    auto?: boolean
+    /** True when the candidate only meets the manual-review score threshold. */
+    manual?: boolean
     /** Per-attribute score breakdown */
     scores?: FusionReportScore[]
 }
@@ -56,6 +64,8 @@ export type FusionReportAccount = {
     accountSource: string
     /** Source processing type (authoritative, record, or orphan) */
     sourceType?: SourceType
+    /** True when the account was packaged as an Internal Record source. */
+    internalProvenance?: boolean
     /** ISC account ID */
     accountId?: string
     /** Email address from the account attributes */
@@ -64,11 +74,11 @@ export type FusionReportAccount = {
     accountAttributes?: Record<string, any>
     /** List of identity match candidates with their scores */
     matches: FusionReportMatch[]
-    /** How many fusion identity accounts were compared against this managed account in this run (per scoring passes). */
+    /** How many fusion identity accounts were compared against this managed account in this run (per scoring sweeps). */
     fusionIdentityComparisons?: number
     /** Error message when form creation failed (excessive candidates or runtime error) */
     error?: string
-    /** True when the account matched only new unmatched candidates and was deferred. */
+    /** True when the account matched only deferred candidates and was deferred. */
     deferred?: boolean
 }
 
@@ -82,8 +92,8 @@ export type FusionReportDecision = {
     reviewerUrl?: string
     /** Reviewer email (if available) */
     reviewerEmail?: string
-    /** Source account ID tied to the review */
-    accountId: string
+    /** Composite managed account key (sourceId::nativeIdentity) for the reviewed account. */
+    managedAccountKey: string
     /** Source account display label */
     accountName: string
     /** Direct URL to human account in ISC UI */
@@ -92,13 +102,15 @@ export type FusionReportDecision = {
     accountSource: string
     /** Source processing type (authoritative, record, or orphan) */
     sourceType?: SourceType
+    /** True when the reviewed account was packaged as an Internal Record source. */
+    internalProvenance?: boolean
     /** Canonical decision identifier used by templates */
-    decision: 'assign-existing-identity' | 'create-new-identity' | 'confirm-no-match'
+    decision: 'merge-existing-identity' | 'create-new-identity' | 'confirm-no-match'
     /** Human-friendly decision text */
     decisionLabel: string
-    /** Selected identity ID for assignment decisions */
+    /** Selected identity ID for merge decisions */
     selectedIdentityId?: string
-    /** Selected identity display name for assignment decisions */
+    /** Selected identity display name for merge decisions */
     selectedIdentityName?: string
     /** Direct URL to the selected identity in the ISC UI */
     selectedIdentityUrl?: string
@@ -106,8 +118,8 @@ export type FusionReportDecision = {
     comments?: string
     /** Standalone form URL for traceability */
     formUrl?: string
-    /** True when the connector assigned without a review form (exact match) */
-    automaticAssignment?: boolean
+    /** True when the connector merged without a review form (exact match) */
+    automaticMerge?: boolean
 }
 
 /** Processing statistics included in the fusion report. */
@@ -116,7 +128,7 @@ export type FusionReportDecision = {
  * Passed to generateReport so it can build the full FusionReportStats.
  */
 /** Per-phase elapsed durations from pipeline orchestration (optional for backward compatibility). */
-export type PhaseTimingBreakdownEntry = {
+type PhaseTimingBreakdownEntry = {
     phase: string
     elapsed: string
 }
@@ -127,12 +139,14 @@ export type AggregationStats = {
     managedAccountsFoundAuthoritative?: number
     managedAccountsFoundRecord?: number
     managedAccountsFoundOrphan?: number
+    /** Accounts streamed to the platform during output; set when the run registry is cleared after send */
+    fusionAccountsReturned?: number
     totalProcessingTime: string
     phaseTiming?: PhaseTimingBreakdownEntry[]
 }
 
 export type FusionReportStats = {
-    /** Total fusion accounts in memory after processing (existing + new) */
+    /** Fusion accounts returned to the platform; falls back to in-memory count when output did not run */
     totalFusionAccounts?: number
     /** Number of fusion accounts fetched from the Fusion source */
     fusionAccountsFound?: number
@@ -144,8 +158,6 @@ export type FusionReportStats = {
     fusionReviewsFound?: number
     /** Number of fusion review form instances found during fetch */
     fusionReviewInstancesFound?: number
-    /** Accounts assigned by exact-match automatic assignment (no manual review) */
-    fusionAutomaticMatches?: number
     /** Number of answered fusion review instances processed */
     fusionReviewsProcessed?: number
     /** Number of "new identity" decisions from reviews */
@@ -204,8 +216,8 @@ export type FusionReportIdentityConflictOccurrence = {
     accountCount: number
     /** Unique account names involved in the conflicting mapping */
     accountNames: string[]
-    /** Unique native identities involved in the conflicting mapping */
-    nativeIdentities: string[]
+    /** Unique managed keys involved in the conflicting mapping */
+    managedKeys: string[]
 }
 
 /** Report warnings section payload. */
@@ -235,6 +247,8 @@ export type FusionReport = {
     stats?: FusionReportStats
     /** Finished reviewer decisions processed from fusion reviews */
     fusionReviewDecisions?: FusionReportDecision[]
+    /** Blending events executed during this run */
+    fusionBlends?: FusionReportBlend[]
     /** Global warnings surfaced during report generation */
     warnings?: FusionReportWarnings
 }

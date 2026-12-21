@@ -122,7 +122,7 @@ function objectLiteralToJson(tsObjectLiteral, context) {
         if (pos >= inner.length) break
 
         let keyEnd = pos
-        let key;
+        let key
         if (inner[pos] === "'" || inner[pos] === '"') {
             const q = inner[pos]
             keyEnd = pos + 1
@@ -196,7 +196,8 @@ const scope = loadInitialValues('scopeSettings.ts')
 const processing = loadInitialValues('processingControlSettings.ts')
 const attributeMapping = loadInitialValues('attributeMappingDefinitionsSettings.ts')
 const developer = loadInitialValues('developerSettings.ts')
-const proxy = loadInitialValues('proxySettings.ts')
+const log = loadInitialValues('logSettings.ts')
+const external = loadInitialValues('externalSettings.ts')
 const uniqueDefs = loadInitialValues('uniqueAttributeDefinitionsSettings.ts')
 const normalDefs = loadInitialValues('normalAttributeDefinitionsSettings.ts')
 const sources = loadInitialValues('sourcesSettings.ts')
@@ -204,23 +205,22 @@ const sources = loadInitialValues('sourcesSettings.ts')
 const merged = {
     ...connection,
     fusionFormExpirationDays: review.fusionFormExpirationDays,
-    fusionAverageScore: matching.fusionAverageScore,
+    fusionManualReviewScore: matching.fusionManualReviewScore,
     provisioningTimeout: advancedConnection.provisioningTimeout,
-    managedAccountsBatchSize: advancedConnection.managedAccountsBatchSize,
     fusionMaxCandidatesForForm: review.fusionMaxCandidatesForForm,
+    defaultLanguage: review.defaultLanguage,
     ...scope,
     ...processing,
     ...attributeMapping,
-    enableQueue: advancedConnection.enableQueue,
-    enableRetry: advancedConnection.enableRetry,
     maxRetries: advancedConnection.maxRetries,
     requestsPerSecond: advancedConnection.requestsPerSecond,
     maxConcurrentRequests: advancedConnection.maxConcurrentRequests,
+    parallelBatchSize: advancedConnection.parallelBatchSize,
     processingWait: advancedConnection.processingWait,
-    retryDelay: advancedConnection.retryDelay,
-    batchSize: advancedConnection.batchSize,
+    heartbeatInterval: advancedConnection.heartbeatInterval,
     ...developer,
-    ...proxy,
+    ...log,
+    ...external,
     ...uniqueDefs,
     ...normalDefs,
     algorithm: matching.algorithm,
@@ -231,3 +231,6 @@ const merged = {
 const spec = JSON.parse(fs.readFileSync(specPath, 'utf8'))
 spec.sourceConfigInitialValues = merged
 fs.writeFileSync(specPath, JSON.stringify(spec, null, 4) + '\n', 'utf8')
+
+
+

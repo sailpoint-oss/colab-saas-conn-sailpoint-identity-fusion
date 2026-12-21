@@ -15,7 +15,7 @@ concurrency:
     cancel-in-progress: true
 
 env:
-  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+    FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 jobs:
     build:
@@ -32,12 +32,12 @@ jobs:
             - name: Setup Node
               uses: actions/setup-node@v4
               with:
-                  node-version: '20'
+                  node-version: '24'
 
             - name: Install docs dependencies
               run: python3 -m pip install -r requirements-docs.txt
 
-            - name: Prepare docs (sync README to site home, copy license)
+            - name: Prepare docs (generate config reference, copy license/changelog)
               run: node scripts/prepare-docs.cjs
 
             - name: Build docs
@@ -55,3 +55,6 @@ jobs:
             - name: Deploy to GitHub Pages
               id: deployment
               uses: actions/deploy-pages@v4
+
+
+

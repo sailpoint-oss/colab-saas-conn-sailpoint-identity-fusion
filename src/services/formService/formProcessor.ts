@@ -1,8 +1,9 @@
-import { FormInstanceResponseV2025, FormDefinitionInputV2025 } from 'sailpoint-api-client'
+import { FormInstanceResponseV2025 } from 'sailpoint-api-client'
 import { logger } from '@sailpoint/connector-sdk'
 import { SourceType } from '../../model/config'
 import { FusionDecision } from '../../model/form'
 import { isCompositeManagedAccountKey } from '../../model/managedAccountKey'
+import { resolveIdentityDocumentDisplayName } from '../../model/fusionAccountUtils'
 import { IdentityService } from '../identityService'
 import { assert } from '../../utils/assert'
 import { readString, trimStr } from '../../utils/safeRead'
@@ -10,6 +11,33 @@ import { readString, trimStr } from '../../utils/safeRead'
 // ============================================================================
 // Internal Helpers
 // ============================================================================
+
+/** Dictionary-shaped form instance input (arbitrary keys; fields located by `id`). */
+type FormInputDictionary = Record<string, { id?: string; value?: string; description?: string }>
+
+type FormInputEntry = FormInputDictionary[string]
+
+function findFormInputById(
+    formInputs: FormInputDictionary | undefined,
+    id: string,
+    requireValue = false
+): FormInputEntry | undefined {
+    if (!formInputs) return undefined
+
+    const direct = formInputs[id]
+    if (direct && direct.id === id && (!requireValue || (direct.value?.length ?? 0) > 0)) {
+        return direct
+    }
+
+    for (const key in formInputs) {
+        const entry = formInputs[key]
+        if (entry && entry.id === id && (!requireValue || (entry.value?.length ?? 0) > 0)) {
+            return entry
+        }
+    }
+
+    return undefined
+}
 
 /**
  * Coerces any scalar or object value to a plain string, extracting a `.value`
@@ -28,22 +56,43 @@ function normalizeScalar(value: unknown): string {
     return String(value)
 }
 
+type FormInputValueEntry = {
+    id?: string
+    value?: string
+    description?: string
+    displayName?: string
+    sourceName?: string
+}
+
+type FormInputRecord = Record<string, unknown>
+
 /**
  * Reads the correlated identity ID from either a flat or dictionary form input structure.
  */
-function readCorrelatedIdentityId(formInput: any): string | undefined {
+function readCorrelatedIdentityId(formInput: unknown): string | undefined {
     // Try flat structure first (as sent in createFormInstance)
     const flat = readString(formInput, 'identityId')
     if (flat) return flat
 
-    // Fall back to dictionary structure
+    // Fall back to dictionary structure (direct key lookup, then id-aligned scan)
     try {
-        const dict = formInput as Record<string, any>
-        const inputObj = Object.values(dict ?? {}).find(
-            (x: any) => x?.id === 'identityId' && (x.value || x.description)
-        )
-        const value = inputObj?.value || inputObj?.description
-        return typeof value === 'string' && value.length > 0 ? value : undefined
+        const dict = formInput as Record<string, FormInputValueEntry | undefined> | undefined
+        if (!dict) return undefined
+
+        const direct = dict['identityId']
+        if (direct && (direct.value || direct.description)) {
+            const val = direct.value || direct.description
+            if (typeof val === 'string' && val.length > 0) return val
+        }
+
+        for (const key in dict) {
+            const item = dict[key]
+            if (item?.id === 'identityId' && (item.value || item.description)) {
+                const val = item.value || item.description
+                if (typeof val === 'string' && val.length > 0) return val
+            }
+        }
+        return undefined
     } catch {
         return undefined
     }
@@ -73,14 +122,14 @@ export const getReviewerInfo = (
         return {
             id: identityId,
             email: '',
-            name: identityId,
+            name: '',
         }
     }
 
     return {
         id: identityId,
         email: identity.attributes?.email || '',
-        name: identity.attributes?.displayName || identity.name || identityId,
+        name: resolveIdentityDocumentDisplayName(identity) || '',
     }
 }
 
@@ -90,33 +139,39 @@ export const getReviewerInfo = (
  * and dictionary structure where formInput is an object with input objects keyed by id.
  */
 export const extractAccountInfoFromFormInput = (
-    formInput: any
+    formInput: FormInputRecord | null | undefined
 ): { id: string; name: string; sourceName: string } | null => {
+    if (!formInput) return null
     let accountId: string | undefined
     let accountName: string | undefined
     let accountSource: string | undefined
 
+    const accountField = formInput.account as string | FormInputValueEntry | undefined
+    const nameField = formInput.name as string | FormInputValueEntry | undefined
+    const sourceField = formInput.source as string | FormInputValueEntry | undefined
+
     // Try flat structure first (as sent in createFormInstance)
-    if (typeof formInput.account === 'string') {
-        accountId = formInput.account
-        accountName = formInput.name
-        accountSource = formInput.source
-    } else if (formInput.account && typeof formInput.account === 'object' && formInput.account.value) {
+    if (typeof accountField === 'string') {
+        accountId = accountField
+        accountName = typeof nameField === 'string' ? nameField : undefined
+        accountSource = typeof sourceField === 'string' ? sourceField : undefined
+    } else if (accountField && typeof accountField === 'object' && accountField.value) {
         // Account is an object with value property
-        accountId = formInput.account.value
-        accountName = formInput.account.displayName || formInput.name
-        accountSource = formInput.account.sourceName || formInput.source
+        accountId = accountField.value
+        accountName =
+            accountField.displayName ||
+            (typeof nameField === 'string' ? nameField : nameField?.value || nameField?.description)
+        accountSource =
+            accountField.sourceName ||
+            (typeof sourceField === 'string' ? sourceField : sourceField?.value || sourceField?.description)
     } else {
-        // Try dictionary structure (formInput is an object with input objects)
-        const formInputs = formInput as FormDefinitionInputV2025 | undefined
-        const accountInput = Object.values(formInputs ?? {}).find(
-            (x) => x && x.id === 'account' && (x.value?.length ?? 0) > 0
-        )
+        const formInputs = formInput as FormInputDictionary | undefined
+        const accountInput = findFormInputById(formInputs, 'account', true)
         if (accountInput?.value) {
             accountId = accountInput.value
-            const nameInput = Object.values(formInputs ?? {}).find((x) => x && x.id === 'name')
+            const nameInput = findFormInputById(formInputs, 'name')
             accountName = nameInput?.value || nameInput?.description
-            const sourceInput = Object.values(formInputs ?? {}).find((x) => x && x.id === 'source')
+            const sourceInput = findFormInputById(formInputs, 'source')
             accountSource = sourceInput?.value || sourceInput?.description
         }
     }
@@ -136,17 +191,25 @@ export const extractAccountInfoFromFormInput = (
  * Extract candidate identity IDs from form input.
  * Supports both flat and dictionary input structures.
  */
-export const extractCandidateIdsFromFormInput = (formInput: any): string[] => {
+export const extractCandidateIdsFromFormInput = (formInput: unknown): string[] => {
     if (!formInput || typeof formInput !== 'object') return []
 
+    const inputObj = formInput as Record<string, string | FormInputValueEntry | undefined>
     let candidatesStr: string | undefined
-    if (typeof formInput.candidates === 'string') {
-        candidatesStr = formInput.candidates
+    if (typeof inputObj.candidates === 'string') {
+        candidatesStr = inputObj.candidates
     } else {
-        const formInputs = formInput as Record<string, any>
-        const candidatesInput = Object.values(formInputs).find(
-            (x: any) => x?.id === 'candidates' && (x.value || x.description)
-        )
+        let candidatesInput = typeof inputObj.candidates === 'object' ? inputObj.candidates : undefined
+        if (!(candidatesInput?.id === 'candidates' && (candidatesInput.value || candidatesInput.description))) {
+            candidatesInput = undefined
+            for (const key in inputObj) {
+                const x = inputObj[key]
+                if (x && typeof x === 'object' && x.id === 'candidates' && (x.value || x.description)) {
+                    candidatesInput = x
+                    break
+                }
+            }
+        }
         candidatesStr = candidatesInput?.value || candidatesInput?.description
     }
 
@@ -168,7 +231,15 @@ export const extractCandidateIdsFromFormInput = (formInput: any): string[] => {
 export const createFusionDecision = async (
     formInstance: FormInstanceResponseV2025,
     identities?: IdentityService,
-    accountInfoOverride?: { id: string; name: string; sourceName: string; sourceId?: string; nativeIdentity?: string }
+    accountInfoOverride?: {
+        id: string
+        iscAccountId?: string
+        isMachine?: boolean
+        name: string
+        sourceName: string
+        sourceId?: string
+        nativeIdentity?: string
+    }
 ): Promise<FusionDecision | null> => {
     assert(formInstance, 'Form instance is required')
     assert(formInstance.id, 'Form instance ID is required')
@@ -222,10 +293,13 @@ export const createFusionDecision = async (
     // we try to fetch on-demand here (createFusionDecision is async).
     if (identities && (!reviewer.name || reviewer.name === reviewerIdentityId || !reviewer.email)) {
         try {
-            const fetched = await identities.fetchIdentityById(reviewerIdentityId)
-            const displayName =
-                fetched?.displayName || (fetched as any)?.attributes?.displayName || fetched?.name || reviewer.name
-            const email = (fetched as any)?.attributes?.email || reviewer.email
+            const fetched =
+                typeof identities.ensureIdentityById === 'function'
+                    ? await identities.ensureIdentityById(reviewerIdentityId)
+                    : await identities.fetchIdentityById(reviewerIdentityId)
+            const displayName = resolveIdentityDocumentDisplayName(fetched) || reviewer.name
+            const fetchedEmail = (fetched?.attributes as Record<string, unknown> | undefined)?.email
+            const email = (typeof fetchedEmail === 'string' ? fetchedEmail : undefined) || reviewer.email
             if (displayName) reviewer.name = displayName
             if (email) reviewer.email = email
         } catch {
@@ -263,22 +337,35 @@ export const createFusionDecision = async (
             selectedIdentity = undefined
         }
     }
+    const selectedDisplayNameAttr = (selectedIdentity?.attributes as Record<string, unknown> | undefined)?.displayName
     const selectedIdentityName = existingIdentity
         ? selectedIdentity?.displayName ||
-          (selectedIdentity as any)?.attributes?.displayName ||
+          (typeof selectedDisplayNameAttr === 'string' ? selectedDisplayNameAttr : undefined) ||
           selectedIdentity?.name ||
-          existingIdentity
+          undefined
         : undefined
 
     // Defensive: ensure decision.account fields are strings so templates never render "[object Object]".
-    const sourceIdNorm = normalizeScalar((accountInfo as any)?.sourceId)
-    const nativeIdNorm = normalizeScalar((accountInfo as any)?.nativeIdentity)
+    const rawAccountInfo = accountInfo as {
+        id?: unknown
+        name?: unknown
+        sourceName?: unknown
+        sourceId?: unknown
+        nativeIdentity?: unknown
+        iscAccountId?: unknown
+        isMachine?: unknown
+    }
+    const sourceIdNorm = normalizeScalar(rawAccountInfo?.sourceId)
+    const nativeIdNorm = normalizeScalar(rawAccountInfo?.nativeIdentity)
+    const iscAccountIdNorm = trimStr(rawAccountInfo?.iscAccountId)
     accountInfo = {
-        id: normalizeScalar((accountInfo as any)?.id),
-        name: normalizeScalar((accountInfo as any)?.name) || normalizeScalar((accountInfo as any)?.id),
-        sourceName: normalizeScalar((accountInfo as any)?.sourceName),
+        id: normalizeScalar(rawAccountInfo?.id),
+        name: normalizeScalar(rawAccountInfo?.name) || normalizeScalar(rawAccountInfo?.id),
+        sourceName: normalizeScalar(rawAccountInfo?.sourceName),
         ...(sourceIdNorm ? { sourceId: sourceIdNorm } : {}),
         ...(nativeIdNorm ? { nativeIdentity: nativeIdNorm } : {}),
+        ...(iscAccountIdNorm ? { iscAccountId: iscAccountIdNorm } : {}),
+        ...(rawAccountInfo?.isMachine === true ? { isMachine: true } : {}),
     }
     if (!isCompositeManagedAccountKey(accountInfo.id)) {
         logger.error(
@@ -301,12 +388,20 @@ export const createFusionDecision = async (
     }
 }
 
-const extractSourceType = (formInput: any): SourceType => {
+/**
+ * Reads the managed source type captured in the form input.
+ *
+ * Returns `undefined` when the form input does not carry a valid `sourceType` —
+ * notably older form definitions created before that input key existed. Callers
+ * resolve the type from the managed source in that case so the decision is
+ * classified correctly instead of defaulting to authoritative.
+ */
+const extractSourceType = (formInput: FormInputRecord | undefined): SourceType | undefined => {
     if (typeof formInput?.sourceType === 'string') {
-        const value = formInput.sourceType as string
+        const value = formInput.sourceType
         if (value === SourceType.Authoritative || value === SourceType.Record || value === SourceType.Orphan) {
-            return value as SourceType
+            return value
         }
     }
-    return SourceType.Authoritative
+    return undefined
 }

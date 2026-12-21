@@ -1,10 +1,15 @@
 import { readFileSync } from 'fs'
 import * as path from 'path'
-import { connectorSpecInitialValues, defaultFusionMaxCandidatesForForm } from '../config'
+import { connectorSpecInitialValues, defaultFusionMaxCandidatesForForm, resolveFusionMaxCandidatesForForm } from '../config'
 
 describe('connector defaults alignment', () => {
     it('defaultFusionMaxCandidatesForForm matches connectorSpecInitialValues', () => {
         expect(defaultFusionMaxCandidatesForForm()).toBe(connectorSpecInitialValues.fusionMaxCandidatesForForm)
+    })
+
+    it('resolveFusionMaxCandidatesForForm falls back to default when unset', () => {
+        expect(resolveFusionMaxCandidatesForForm(undefined)).toBe(defaultFusionMaxCandidatesForForm())
+        expect(resolveFusionMaxCandidatesForForm(5)).toBe(5)
     })
 
     it('connector-spec sourceConfigInitialValues matches connectorSpecInitialValues', () => {
@@ -12,7 +17,9 @@ describe('connector defaults alignment', () => {
         const spec = JSON.parse(readFileSync(specPath, 'utf8')) as {
             sourceConfigInitialValues?: Record<string, unknown>
         }
-        const { parallelBatchSize: _ignored, ...specInitialValues } = connectorSpecInitialValues as any
-        expect(spec.sourceConfigInitialValues).toEqual(specInitialValues)
+        const specInitialValues = connectorSpecInitialValues
+        const actualInitialValues = { ...spec.sourceConfigInitialValues }
+        expect(actualInitialValues).toEqual(specInitialValues)
     })
 })
+

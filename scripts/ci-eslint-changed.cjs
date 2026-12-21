@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 const { execSync, spawnSync } = require('node:child_process')
+const { existsSync } = require('node:fs')
 
 function run(command) {
     return execSync(command, { encoding: 'utf8' }).trim()
@@ -19,14 +20,14 @@ let changedFiles = fromBase
     .split('\n')
     .map((file) => file.trim())
     .filter(Boolean)
-    .filter((file) => /^src\/.*\.(ts|js|mjs|cjs)$/.test(file))
+    .filter((file) => /^src\/.*\.(ts|js|mjs|cjs)$/.test(file) && existsSync(file))
 
 if (!changedFiles.length) {
     changedFiles = run('git diff --name-only')
         .split('\n')
         .map((file) => file.trim())
         .filter(Boolean)
-        .filter((file) => /^src\/.*\.(ts|js|mjs|cjs)$/.test(file))
+        .filter((file) => /^src\/.*\.(ts|js|mjs|cjs)$/.test(file) && existsSync(file))
 }
 
 if (!changedFiles.length) {

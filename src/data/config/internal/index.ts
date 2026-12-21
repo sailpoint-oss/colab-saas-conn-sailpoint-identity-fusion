@@ -12,9 +12,8 @@ export const internalConfig = {
     messagingService: internalConfigMessagingService,
     fusionService: internalConfigFusionService,
     formService: internalConfigFormService,
-} as const
+}
 
-export type InternalConfigByService = typeof internalConfig
 
 /** Flattened for `readConfig` merge — matches `InternalConfig` on `FusionConfig`. */
 export function getInternalConfigFlat(): {
@@ -23,10 +22,11 @@ export function getInternalConfigFlat(): {
     tokenUrlPath: string
     processingWaitConstant: number
     retriesConstant: number
+    inFlightGatewayFailureCap: number
+    paginationGatewayMaxRetries: number
     maxRetryDelayMs: number
     retryJitterFactor: number
     rateLimitJitterFactor: number
-    statsLoggingIntervalMs: number
     maxStatsSamples: number
     queueProcessingIntervalMs: number
     sailPointListMax: number
@@ -52,3 +52,4 @@ export function getInternalConfigFlat(): {
         ...formService,
     }
 }
+

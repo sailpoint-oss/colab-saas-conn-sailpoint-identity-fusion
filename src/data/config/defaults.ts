@@ -1,15 +1,12 @@
-/**
- * Merged `defaults` and `connectorSpecInitialValues` built from per-setting modules
- * (same key order as `connector-spec.json` -> `sourceConfigInitialValues`).
- */
 import * as advancedConnectionSettings from './settings/advancedConnectionSettings'
 import * as attributeMappingDefinitionsSettings from './settings/attributeMappingDefinitionsSettings'
 import * as connectionSettings from './settings/connectionSettings'
 import * as developerSettings from './settings/developerSettings'
+import * as externalSettings from './settings/externalSettings'
+import * as logSettings from './settings/logSettings'
 import * as matchingSettings from './settings/matchingSettings'
 import * as normalAttributeDefinitionsSettings from './settings/normalAttributeDefinitionsSettings'
 import * as processingControlSettings from './settings/processingControlSettings'
-import * as proxySettings from './settings/proxySettings'
 import * as reviewSettings from './settings/reviewSettings'
 import * as scopeSettings from './settings/scopeSettings'
 import * as sourcesSettings from './settings/sourcesSettings'
@@ -18,23 +15,22 @@ import * as uniqueAttributeDefinitionsSettings from './settings/uniqueAttributeD
 export const connectorSpecInitialValues = {
     ...connectionSettings.connectorSpecInitialValues,
     fusionFormExpirationDays: reviewSettings.connectorSpecInitialValues.fusionFormExpirationDays,
-    fusionAverageScore: matchingSettings.connectorSpecInitialValues.fusionAverageScore,
+    fusionManualReviewScore: matchingSettings.connectorSpecInitialValues.fusionManualReviewScore,
     provisioningTimeout: advancedConnectionSettings.connectorSpecInitialValues.provisioningTimeout,
-    managedAccountsBatchSize: advancedConnectionSettings.connectorSpecInitialValues.managedAccountsBatchSize,
     fusionMaxCandidatesForForm: reviewSettings.connectorSpecInitialValues.fusionMaxCandidatesForForm,
+    defaultLanguage: reviewSettings.connectorSpecInitialValues.defaultLanguage,
     ...scopeSettings.connectorSpecInitialValues,
     ...processingControlSettings.connectorSpecInitialValues,
     ...attributeMappingDefinitionsSettings.connectorSpecInitialValues,
-    enableQueue: advancedConnectionSettings.connectorSpecInitialValues.enableQueue,
-    enableRetry: advancedConnectionSettings.connectorSpecInitialValues.enableRetry,
     maxRetries: advancedConnectionSettings.connectorSpecInitialValues.maxRetries,
     requestsPerSecond: advancedConnectionSettings.connectorSpecInitialValues.requestsPerSecond,
     maxConcurrentRequests: advancedConnectionSettings.connectorSpecInitialValues.maxConcurrentRequests,
+    parallelBatchSize: advancedConnectionSettings.connectorSpecInitialValues.parallelBatchSize,
     processingWait: advancedConnectionSettings.connectorSpecInitialValues.processingWait,
-    retryDelay: advancedConnectionSettings.connectorSpecInitialValues.retryDelay,
-    batchSize: advancedConnectionSettings.connectorSpecInitialValues.batchSize,
+    heartbeatInterval: advancedConnectionSettings.connectorSpecInitialValues.heartbeatInterval,
     ...developerSettings.connectorSpecInitialValues,
-    ...proxySettings.connectorSpecInitialValues,
+    ...logSettings.connectorSpecInitialValues,
+    ...externalSettings.connectorSpecInitialValues,
     ...uniqueAttributeDefinitionsSettings.connectorSpecInitialValues,
     ...normalAttributeDefinitionsSettings.connectorSpecInitialValues,
     algorithm: matchingSettings.connectorSpecInitialValues.algorithm,
@@ -42,11 +38,17 @@ export const connectorSpecInitialValues = {
     ...sourcesSettings.connectorSpecInitialValues,
 } as const
 
-export const defaults = {
+export const runtimeDefaults = {
     ...connectorSpecInitialValues,
     source: sourcesSettings.runtimeDefaults.source,
     ...processingControlSettings.runtimeDefaults,
     ...matchingSettings.runtimeDefaults,
     ...developerSettings.runtimeDefaults,
+    ...logSettings.runtimeDefaults,
     ...advancedConnectionSettings.runtimeDefaults,
+    ...scopeSettings.runtimeDefaults,
+    ...externalSettings.runtimeDefaults,
+    ...reviewSettings.runtimeDefaults,
+    ...attributeMappingDefinitionsSettings.runtimeDefaults,
+    ...uniqueAttributeDefinitionsSettings.runtimeDefaults,
 } as const

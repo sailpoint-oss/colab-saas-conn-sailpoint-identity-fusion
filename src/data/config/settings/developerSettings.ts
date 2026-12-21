@@ -1,54 +1,40 @@
 /**
  * connector-spec.json -> Advanced Settings -> Developer Settings
  */
-import { logger } from '@sailpoint/connector-sdk'
-import { assert } from '../../../utils/assert'
+import { bootstrapLog } from '../../../services/logService/bootstrapLog'
 import { extractBoolean } from '../../../utils/attributes'
-import { internalConfig } from '../internal'
-import { connectorSpecInitialValues as advancedInitialValues } from './advancedConnectionSettings'
-import { defaultFusionMaxCandidatesForForm } from './reviewSettings'
-import type { FusionConfigBuild } from '../types'
+import type { DeveloperSettingsSection } from '../../../model/config'
 
 export const connectorSpecInitialValues = {
-    externalLoggingLevel: 'info' as const,
+    managedAccountsBatchSize: 100,
+    scoringMaxConcurrency: 12,
 } as const
 
 export const runtimeDefaults = {
-    forceAttributeRefresh: false,
-    reset: false,
-    externalLoggingEnabled: false,
+    managedAccountsBatchSize: connectorSpecInitialValues.managedAccountsBatchSize,
+    scoringMaxConcurrency: connectorSpecInitialValues.scoringMaxConcurrency,
+    resetAccounts: false,
+    resetForms: false,
     concurrencyCheckEnabled: true,
+    forceAttributeRefresh: false,
+    skipDuplicateFusionAccounts: false,
 } as const
 
-export function applySettings(config: FusionConfigBuild): void {
-    config.reset = extractBoolean(config, 'reset') ?? runtimeDefaults.reset
-    config.managedAccountsBatchSize =
-        config.managedAccountsBatchSize ?? advancedInitialValues.managedAccountsBatchSize
-    const rawMaxCandidates =
-        config.fusionMaxCandidatesForForm !== undefined
-            ? Number(config.fusionMaxCandidatesForForm)
-            : defaultFusionMaxCandidatesForForm()
-    assert(
-        Number.isFinite(rawMaxCandidates) &&
-            rawMaxCandidates >= internalConfig.formService.fusionMaxCandidatesForFormMin &&
-            rawMaxCandidates <= internalConfig.formService.fusionMaxCandidatesForFormMax,
-        `fusionMaxCandidatesForForm must be between ${internalConfig.formService.fusionMaxCandidatesForFormMin} and ${internalConfig.formService.fusionMaxCandidatesForFormMax}`
-    )
-    config.fusionMaxCandidatesForForm = Math.trunc(rawMaxCandidates)
-    config.concurrencyCheckEnabled = extractBoolean(config, 'concurrencyCheckEnabled') ?? runtimeDefaults.concurrencyCheckEnabled
-    config.forceAttributeRefresh = extractBoolean(config, 'forceAttributeRefresh') ?? runtimeDefaults.forceAttributeRefresh
-    config.provisioningTimeout = config.provisioningTimeout ?? advancedInitialValues.provisioningTimeout
-    config.externalLoggingEnabled = extractBoolean(config, 'externalLoggingEnabled') ?? runtimeDefaults.externalLoggingEnabled
-    config.externalLoggingUrl = config.externalLoggingUrl ?? undefined
-    config.externalLoggingLevel = config.externalLoggingLevel ?? connectorSpecInitialValues.externalLoggingLevel
+export function readSettings(raw: Record<string, unknown>): DeveloperSettingsSection {
+    bootstrapLog.detail({ section: 'developer', validation: 'success' })
 
-    if (config.externalLoggingEnabled) {
-        assert(config.externalLoggingUrl, 'External logging URL is required when external logging is enabled')
-        assert(
-            ['error', 'warn', 'info', 'debug'].includes(config.externalLoggingLevel || ''),
-            'External logging level must be one of: error, warn, info, debug'
-        )
+    return {
+        resetAccounts:
+            extractBoolean(raw, 'resetAccounts') ?? extractBoolean(raw, 'reset') ?? runtimeDefaults.resetAccounts,
+        resetForms: extractBoolean(raw, 'resetForms') ?? runtimeDefaults.resetForms,
+        managedAccountsBatchSize:
+            (raw.managedAccountsBatchSize as number | undefined) ?? runtimeDefaults.managedAccountsBatchSize,
+        scoringMaxConcurrency:
+            (raw.scoringMaxConcurrency as number | undefined) ?? runtimeDefaults.scoringMaxConcurrency,
+        concurrencyCheckEnabled:
+            extractBoolean(raw, 'concurrencyCheckEnabled') ?? runtimeDefaults.concurrencyCheckEnabled,
+        forceAttributeRefresh: extractBoolean(raw, 'forceAttributeRefresh') ?? runtimeDefaults.forceAttributeRefresh,
+        skipDuplicateFusionAccounts:
+            extractBoolean(raw, 'skipDuplicateFusionAccounts') ?? runtimeDefaults.skipDuplicateFusionAccounts,
     }
-
-    logger.info('Configuration validation completed successfully')
 }
