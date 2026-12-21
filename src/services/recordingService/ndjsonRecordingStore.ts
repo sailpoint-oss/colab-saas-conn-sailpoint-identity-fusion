@@ -1,10 +1,10 @@
 import * as fs from 'fs'
 import * as path from 'path'
-import { recordingChainDir } from '../../data/recordingPaths'
+import { recordingScenarioDir } from '../../data/recordingPaths'
 import { countNdjsonLines, forEachNdjsonLine } from '../../utils/ndjson'
 import type { ApiLogEntry } from '../clientService/recordingApiAdapter'
 
-function normalizeApiLogEntry(raw: ApiLogEntry): ApiLogEntry {
+export function normalizeApiLogEntry(raw: ApiLogEntry): ApiLogEntry {
     const api = raw.api ?? raw.getter ?? ''
     const getter = raw.getter ?? raw.api ?? api
     return { ...raw, api, getter }
@@ -30,7 +30,7 @@ export class NdjsonRecordingStore implements RecordingStore {
         private readonly chainName: string,
         baseurl?: string
     ) {
-        this.recordingDir = recordingChainDir(chainName, baseurl)
+        this.recordingDir = recordingScenarioDir(chainName, baseurl)
         this.apiLogPath = path.join(this.recordingDir, 'api-log.ndjson')
         this.apiLogEntryCount = countNdjsonLines(this.apiLogPath)
         this.phaseCount = countNdjsonLines(path.join(this.recordingDir, COLLECTION_FILES.phases))

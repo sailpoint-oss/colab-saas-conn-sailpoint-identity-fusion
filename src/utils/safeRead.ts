@@ -108,3 +108,7 @@ export function readPathNumber(source: unknown, path: string[], fallback?: numbe
     const value = readPathUnknown(source, path)
     return typeof value === 'number' ? value : fallback
 }
+
+export function isPlainObject(value: unknown): value is Record<string, unknown> {
+    return typeof value === 'object' && value !== null && !Array.isArray(value)
+}

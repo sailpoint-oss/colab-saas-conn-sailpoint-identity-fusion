@@ -50,7 +50,7 @@ type ProcessOptions = {
 
 async function processFusionAccount(ctx: FusionServiceTestContext, options: ProcessOptions = {}) {
     ctx.mockConfig.sources = (options.sources ?? []) as SourceConfig[]
-    ctx.mockConfig.fusionAccountRefreshThresholdInSeconds = 3600
+    Object.assign(ctx.mockConfig, { fusionAccountRefreshThresholdInSeconds: 3600 })
     ctx.mockConfig.forceAttributeRefresh = false
     if (options.omitToggle) {
         delete (ctx.mockConfig as { promoteMainAccountWhenOriginMissing?: boolean }).promoteMainAccountWhenOriginMissing
@@ -66,7 +66,7 @@ async function processFusionAccount(ctx: FusionServiceTestContext, options: Proc
     ctx.mockDefinitionService.refreshNormalAttributes.mockResolvedValue(undefined)
     ctx.mockDefinitionService.registerUniqueAttributes.mockResolvedValue(undefined)
     ctx.mockDefinitionService.hasEligibleAlwaysRecalculate.mockReturnValue(false)
-    ctx.mockIdentities.resolveOriginIdentityInScope.mockResolvedValue(undefined)
+    ctx.mockIdentities.resolveOriginIdentityInScope.mockResolvedValue(undefined as unknown as boolean)
 
     const attributes: Record<string, unknown> = {
         accounts: options.accounts ?? [],

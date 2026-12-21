@@ -16,13 +16,13 @@ describe('reportAction', () => {
         vi.mocked(runReportPipeline).mockResolvedValue(undefined)
         const serviceRegistry = { identities: {} } as any
 
-        await reportAction({} as any, { op: AttributeChangeOp.Add, value: true }, serviceRegistry)
+        await reportAction({} as any, { op: AttributeChangeOp.Add, value: 'report' }, serviceRegistry)
 
         expect(runReportPipeline).toHaveBeenCalledWith(serviceRegistry, false)
     })
 
     it('does nothing on Remove', async () => {
-        await reportAction({} as any, { op: AttributeChangeOp.Remove, value: true }, {} as any)
+        await reportAction({} as any, { op: AttributeChangeOp.Remove, value: 'report' }, {} as any)
         expect(runReportPipeline).not.toHaveBeenCalled()
     })
 })

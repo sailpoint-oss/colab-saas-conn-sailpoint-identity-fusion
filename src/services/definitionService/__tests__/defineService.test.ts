@@ -100,7 +100,7 @@ describe('DefinitionService.applyDisplayAttributeOverride', () => {
     it('uses the login even when displayName differs', () => {
         const service = new DefinitionService(config, mockSchemas, mockLog, mockLocks)
         const acc = buildAccountWithIdentity('Display Name', 'login')
-        acc.attributeBag.current['name'] = undefined
+        ;(acc.attributeBag.current as Record<string, unknown>)['name'] = undefined
         service.applyDisplayAttributeOverride(acc)
         expect(acc.attributeBag.current['name']).toBe('login')
         expect(acc.attributeBag.current['name']).not.toBe('Display Name')

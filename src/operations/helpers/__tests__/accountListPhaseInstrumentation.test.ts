@@ -26,7 +26,7 @@ describe('accountListPhases step instrumentation', () => {
         return registry
     }
 
-    function stepStartOrder(log: { stepStart: (...args: unknown[]) => void }): string[] {
+    function stepStartOrder(log: { stepStart: (step: string, detail?: Record<string, unknown>) => void }): string[] {
         return vi.mocked(log.stepStart).mock.calls.map(([step]) => String(step))
     }
 

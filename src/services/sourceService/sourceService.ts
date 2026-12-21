@@ -23,6 +23,7 @@ import { getManagedAccountKeyFromAccount } from '../../model/managedAccountKey'
 import { forEachChunked } from '../../utils/yieldToEventLoop'
 import {
     fetchAllSources as fetchAllSourcesImpl,
+    type FetchAllSourcesOptions,
     validateAccountJmespathFilters as validateAccountJmespathFiltersImpl,
     type SourceDiscoveryDeps,
 } from './sourceDiscovery'
@@ -286,9 +287,9 @@ export class SourceService {
     // Public Source Fetch Methods
     // ------------------------------------------------------------------------
 
-    public async fetchAllSources(requireFusionSource = true): Promise<void> {
+    public async fetchAllSources(requireFusionSource = true, options?: FetchAllSourcesOptions): Promise<void> {
         const deps = this.discoveryDeps
-        await fetchAllSourcesImpl(deps, requireFusionSource)
+        await fetchAllSourcesImpl(deps, requireFusionSource, options)
         const { state } = deps
         this.allSourcesValue = state.allSources
         this.fusionSourceIdValue = state.fusionSourceId

@@ -502,7 +502,7 @@ function renderIndex(menus) {
         '**How to use these pages**',
         '',
         '- **Here (Configuration reference):** descriptive field semantics — keys, types, defaults, conditionals, and allowed values.',
-        '- **[Use guides](../use-guides/index.md):** didactic, scenario-driven walkthroughs with examples and tuning recipes.',
+        '- **[Use guides](../use-guides/configuration/index.md):** didactic, scenario-driven walkthroughs with examples and tuning recipes.',
         '',
         'Each menu page links to its primary configuration guide. Use both together: start with a guide for context, then look up exact field behavior here.',
         '',

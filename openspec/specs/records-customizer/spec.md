@@ -7,7 +7,7 @@ Defines the structure, compilation, and execution behavior of the standalone Rec
 
 ### Requirement: Records Customizer SHALL expose packaged internal records
 
-The Records Customizer `beforeStdAccountList` hook SHALL provide the absolute location of the packaged Internal Record configuration, manifest, and artifacts when they are present. The hook SHALL NOT provide a unique-value index directory. A package with no Internal Record configuration SHALL remain valid.
+The Records Customizer `beforeStd*` hooks (`beforeStdTestConnection`, `beforeStdAccountList`, `beforeStdAccountRead`, `beforeStdAccountCreate`, `beforeStdAccountUpdate`, `beforeStdAccountEnable`, `beforeStdAccountDisable`, and `beforeStdEntitlementList`) SHALL provide the absolute location of the packaged Internal Record configuration, manifest, and artifacts when they are present. The hooks SHALL NOT provide a unique-value index directory. A package with no Internal Record configuration SHALL remain valid.
 
 #### Scenario: Hook provides both optional customizer payloads
 - **REMOVED** — superseded by **Hook provides the Internal Record package location**. The hook no longer returns a unique-value index directory.

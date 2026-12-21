@@ -37,7 +37,7 @@ import {
 } from './fusionReportBuilder'
 import { skipBlendHistoryKeysForDecisionAccountId } from './helpers'
 import { ManagedAccountAnalysisRecorder } from './managedAccountAnalysisRecorder'
-import { AggregationTracker } from './aggregationTracker'
+import { AggregationTracker } from '../../model/aggregationTracker'
 import { logFusionDecisionApplied } from './decisionLogging'
 
 import { AttributeOperations } from '../definitionService/types'

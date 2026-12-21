@@ -6,7 +6,7 @@ import { MatchCandidateType } from '../types'
 
 describe('anchorDeferredMatchesForReview', () => {
     beforeAll(() => {
-        FusionAccount.configure({ sources: [] } as FusionConfig)
+        FusionAccount.configure({ sources: [] } as unknown as FusionConfig)
     })
 
     it('caps persisted anchor deferred matches to fusionMaxCandidatesForForm', () => {
@@ -36,7 +36,8 @@ describe('anchorDeferredMatchesForReview', () => {
         for (const [index, anchor] of anchors.entries()) {
             fusionAccount.layers.addFusionMatch({
                 fusionIdentity: anchor,
-                identityName: anchor.name,
+                identityId: '',
+                identityName: anchor.name ?? '',
                 candidateType: MatchCandidateType.Deferred,
                 scores: [{ attribute: 'Combined score', algorithm: 'weighted-mean', score: 100 - index, isMatch: true }],
             })

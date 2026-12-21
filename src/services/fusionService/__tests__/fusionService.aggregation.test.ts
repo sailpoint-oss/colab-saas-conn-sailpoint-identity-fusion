@@ -4,7 +4,8 @@ import {
     type FusionServiceTestContext,
 } from './fusionService.testFixtures'
 import { FusionAccount } from '../../../model/account'
-import { AggregationTracker } from '../aggregationTracker'
+import { AggregationTracker } from '../../../model/aggregationTracker'
+import type { FusionConfig } from '../../../model/config'
 import { AccountV2025 as Account, IdentityDocument } from 'sailpoint-api-client'
 import { FusionService } from '../fusionService'
 import { StandardCommand } from '@sailpoint/connector-sdk'
@@ -698,7 +699,7 @@ describe('FusionService — aggregation', () => {
                 nativeIdentity: 'fusion-reused-1',
                 sourceName: 'Identity Fusion NG',
                 attributes: { statuses: ['new'] },
-            } as Account)
+            } as unknown as Account)
             vi.spyOn(ctx.run, 'findFusionAccountForIdentity').mockReturnValue(existing)
 
             const result = await ctx.fusionService.processIdentity(mockIdentity)
@@ -879,7 +880,7 @@ describe('FusionService — aggregation', () => {
             await ctx.fusionService.ensureGlobalReviewerOwnersInScope()
             expect(ctx.mockIdentities.markIdentityInScope).toHaveBeenCalledWith(globalOwnerId)
 
-            const processed = await ctx.fusionService.processFusionAccount(persisted)
+            const processed = await ctx.fusionService.processFusionAccount(persisted as unknown as Account)
             expect(processed.collections.statuses.isOrphan()).toBe(false)
         })
 
@@ -907,7 +908,7 @@ describe('FusionService — aggregation', () => {
                 },
             } as unknown as Account)
 
-            const processed = await ctx.fusionService.processFusionAccount(persisted)
+            const processed = await ctx.fusionService.processFusionAccount(persisted as unknown as Account)
             expect(processed.fromIdentity).toBe(true)
             expect(ctx.mockIdentities.resolveOriginIdentityInScope).toHaveBeenCalledWith(
                 identityId,
@@ -938,7 +939,7 @@ describe('FusionService — aggregation', () => {
 
             expect(persisted.originAccountId).toBe(originIdentityId)
 
-            const processed = await ctx.fusionService.processFusionAccount(persisted)
+            const processed = await ctx.fusionService.processFusionAccount(persisted as unknown as Account)
             expect(ctx.mockIdentities.resolveOriginIdentityInScope).toHaveBeenCalledWith(originIdentityId, undefined)
             expect(processed.collections.statuses.isOrphan()).toBe(false)
         })
@@ -1125,11 +1126,15 @@ describe('FusionService — aggregation', () => {
                     const candidateList = Array.from(candidates)
                     if (candidateType !== 'deferred') return candidateList.length
                     const hasPriorNonMatch = candidateList.some(
-                        (candidate) => candidate.managedAccountId === 'source-a-id::native-seq-1'
+                        (candidate) =>
+                            candidate instanceof FusionAccount &&
+                            candidate.managedAccountId === 'source-a-id::native-seq-1'
                     )
                     if (hasPriorNonMatch && account.managedAccountId === 'source-a-id::native-seq-2') {
                         const anchor = candidateList.find(
-                            (candidate) => candidate.managedAccountId === 'source-a-id::native-seq-1'
+                            (candidate) =>
+                                candidate instanceof FusionAccount &&
+                                candidate.managedAccountId === 'source-a-id::native-seq-1'
                         )
                         account.layers.addFusionMatch({
                             identityId: '',
@@ -1203,11 +1208,15 @@ describe('FusionService — aggregation', () => {
                     const candidateList = Array.from(candidates)
                     if (candidateType !== 'deferred') return candidateList.length
                     const hasPriorNonMatch = candidateList.some(
-                        (candidate) => candidate.managedAccountId === 'source-a-id::native-batch-def-1'
+                        (candidate) =>
+                            candidate instanceof FusionAccount &&
+                            candidate.managedAccountId === 'source-a-id::native-batch-def-1'
                     )
                     if (hasPriorNonMatch && account.managedAccountId === 'source-a-id::native-batch-def-2') {
                         const anchor = candidateList.find(
-                            (candidate) => candidate.managedAccountId === 'source-a-id::native-batch-def-1'
+                            (candidate) =>
+                                candidate instanceof FusionAccount &&
+                                candidate.managedAccountId === 'source-a-id::native-batch-def-1'
                         )
                         account.layers.addFusionMatch({
                             identityId: '',
@@ -1401,7 +1410,9 @@ describe('FusionService — aggregation', () => {
                 async (_account, candidates, candidateType) => {
                     if (candidateType === 'deferred') {
                         sourceBDeferredCandidateSources.push(
-                            Array.from(candidates).map((candidate) => candidate.sourceName ?? '')
+                            Array.from(candidates).map((candidate) =>
+                                candidate instanceof FusionAccount ? (candidate.sourceName ?? '') : ''
+                            )
                         )
                     }
                     return Array.from(candidates).length
@@ -1628,7 +1639,7 @@ describe('FusionService — aggregation', () => {
                 sourceName: 'Record Skip Match Source',
                 attributes: { externalId: 'EXT-1' },
                 uncorrelated: true,
-            } as Account
+            } as unknown as Account
             const authAccount = {
                 id: 'src-auth::native-auth-1',
                 nativeIdentity: 'native-auth-1',
@@ -1836,7 +1847,7 @@ describe('FusionService — aggregation', () => {
                             sourceName: 'Record Skip Match Source',
                             attributes: { externalId: `EXT-${i}` },
                             uncorrelated: true,
-                        } as Account,
+                        } as unknown as Account,
                     ]
                 })
             )
@@ -1899,6 +1910,7 @@ describe('FusionService — aggregation', () => {
                     const key = `${account.sourceId}::${account.nativeIdentity}`
                     processedKeys.push(key)
                     ctx.run.claimAccount(key, account.identityId)
+                    return undefined
                 })
             const detailSpy = vi.spyOn(ctx.mockLog, 'detail')
 
@@ -1952,7 +1964,7 @@ describe('FusionService — aggregation', () => {
                 sourceName: 'Internal Records.csv',
                 attributes: { externalId: 'EXT-1' },
                 uncorrelated: true,
-            } as Account
+            } as unknown as Account
             const managedMap = new Map<string, Account>([['internal-record:Internal%20Records.csv::internal-skip-1', recordAccount]])
             vi.spyOn(ctx.mockSources, 'managedAccountsById', 'get').mockReturnValue(managedMap)
             ;(ctx.fusionService as any).run.sourcesByName.set('Internal Records.csv', {
@@ -3162,11 +3174,14 @@ describe('FusionService — aggregation', () => {
                 ctx.fusionService.setFusionAccount(account)
             }
             ctx.run.blockingIdentityRoster = [{ identityId: 'id-1', identityName: 'Kept', attributes: {} } as any]
-            vi.spyOn(ctx.fusionService, 'getISCAccount').mockImplementation(async (account) => ({
-                key: account.managedKey,
-                attributes: {},
-                disabled: false,
-            }))
+            vi.spyOn(ctx.fusionService, 'getISCAccount').mockImplementation(
+                async (account) =>
+                    ({
+                        key: account.managedKey,
+                        attributes: {},
+                        disabled: false,
+                    }) as any
+            )
 
             const residentCounts: number[] = []
             await ctx.fusionService.forEachISCAccount(() => {

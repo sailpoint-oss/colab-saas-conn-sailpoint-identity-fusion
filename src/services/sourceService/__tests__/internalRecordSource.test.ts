@@ -289,4 +289,22 @@ describe('Internal Record sources', () => {
         expect(FusionAccount.recordSourceNames.has('Sample Records')).toBe(true)
         expect(FusionAccount.managedSourceNames.has('Sample Records')).toBe(true)
     })
+
+    it('skips Internal Record sources without throwing when requireInternalRecordsPackage is false and no directory is attached', async () => {
+        const run = new FusionRun()
+        const state = discoveryState([{ name: 'Sample Records', sourceType: SourceType.Record, internal: true }])
+
+        await fetchAllSources(
+            {
+                log: { debug: vi.fn(), warn: vi.fn() } as any,
+                client: iscClient([]) as any,
+                run,
+                state,
+            },
+            true,
+            { requireInternalRecordsPackage: false }
+        )
+
+        expect(run.sourcesByName.has('Sample Records')).toBe(false)
+    })
 })

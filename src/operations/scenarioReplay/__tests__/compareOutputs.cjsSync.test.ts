@@ -1,8 +1,8 @@
 import { createRequire } from 'node:module'
 import { compareOutputs as tsCompareOutputs } from '../compareOutputs'
 
-const require = createRequire(import.meta.url)
-const { compareOutputs: cjsCompareOutputs } = require('../../../../scripts/scenario-replay-compare.cjs')
+const cjsRequire = createRequire(__filename)
+const { compareOutputs: cjsCompareOutputs } = cjsRequire('../../../../scripts/scenario-replay-compare.cjs')
 
 /** Keeps scripts/scenario-replay-compare.cjs aligned with the TypeScript source of truth. */
 describe('compareOutputs CJS mirror', () => {

@@ -6,7 +6,7 @@ import { FusionRun } from '../../model/fusionRun'
 import { compact } from './collections'
 import { batchProcess } from './collections'
 import type { IdentityService } from '../identityService'
-import type { AggregationTracker } from './aggregationTracker'
+import type { AggregationTracker } from '../../model/aggregationTracker'
 import { AccountAssembly } from '../accountAssembly'
 import { CorrelationManager } from '../correlationManager'
 

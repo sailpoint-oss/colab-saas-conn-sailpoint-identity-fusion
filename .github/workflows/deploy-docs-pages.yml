@@ -2,8 +2,7 @@ name: Deploy docs to GitHub Pages
 
 on:
     push:
-        # main still uses the pre-restructure MkDocs IA; deploying it overwrites preview docs.
-        branches: ['2.2.0/preview']
+        branches: ['main']
     workflow_dispatch:
 
 permissions:

@@ -1,5 +1,5 @@
 import type { TemplateDelegate as HandlebarsTemplateDelegate } from 'handlebars'
-import { FormInstanceResponseV2025 } from 'sailpoint-api-client'
+import { FormInstanceResponseV2025, WorkflowV2025, WorkflowsV2025ApiTestWorkflowRequest } from 'sailpoint-api-client'
 import { FusionConfig, SourceType } from '../../model/config'
 import { ClientService } from '../clientService'
 import { LogService } from '../logService'
@@ -10,7 +10,7 @@ import { assert, softAssert } from '../../utils/assert'
 import { createUrlContext, getUIOriginFromBaseUrl, UrlContext } from '../../utils/url'
 import { pickAttributes } from '../../utils/attributes'
 import { mapScoreReportsForFusionReport, buildFusionReportMatchesForReviewEmail } from '../fusionService/helpers'
-import type { FusionMatch } from '../matchingService/types'
+import type { FusionMatch, ScoreReport } from '../matchingService/types'
 import { compileEmailTemplates, renderFusionReviewEmail, FusionReviewEmailData } from './helpers'
 import { registerHandlebarsHelpers } from './messagingHandlebarsRegistration'
 import { normalizeEmailValue, sanitizeRecipients, buildEmailWorkflowTriggerInput } from './email'
@@ -24,12 +24,13 @@ export interface FusionEmailContext {
     /** Machine account (`Account.isMachine`). Selects the machine-accounts link. */
     isMachine?: boolean
     accountEmail?: string
-    accountAttributes: Record<string, any>
+    accountAttributes: Record<string, unknown>
     candidates?: Array<{
         id: string
         name: string
-        attributes: Record<string, any>
-        scores?: any[]
+        attributes: Record<string, unknown>
+        exact?: boolean
+        scores?: ScoreReport[]
     }>
     /** Prefer this over `candidates` — same label/score mapping as dry-run reports. */
     fusionMatches?: FusionMatch[]
@@ -67,7 +68,7 @@ export class EmailService {
      * Build the standard email header subtitle.
      */
     public buildEmailHeaderSubtitle(locale?: string): string | undefined {
-        const configured = (this.config as any).emailHeaderSubtitle
+        const configured = (this.config as FusionConfig & { emailHeaderSubtitle?: string }).emailHeaderSubtitle
         if (configured) return configured
 
         if (!this.config.baseurl || typeof this.config.baseurl !== 'string') return undefined
@@ -83,12 +84,16 @@ export class EmailService {
         if (!origin) return undefined
 
         const host = origin.replace(/^https?:\/\//, '')
-        const sourceObj = (this.sources as any)?.fusionSource
+        const sourceProvider = this.sources as SourceService & {
+            fusionSource?: { name?: string }
+            getFusionSource?: () => { name?: string } | undefined
+        }
+        const sourceObj = sourceProvider?.fusionSource
         let sourceName: string
         if (sourceObj && typeof sourceObj === 'object' && 'name' in sourceObj) {
             sourceName = sourceObj.name || translate('fusion_source_fallback', locale)
         } else {
-            const fetched = (this.sources as any)?.getFusionSource?.()
+            const fetched = sourceProvider?.getFusionSource?.()
             sourceName = fetched?.name || translate('fusion_source_fallback', locale)
         }
         return translateWithParams('email_header_subtitle', locale, { host, sourceName })
@@ -143,7 +148,7 @@ export class EmailService {
         const reviewMatches =
             context?.fusionMatches && context.fusionMatches.length > 0
                 ? buildFusionReportMatchesForReviewEmail(context.fusionMatches, this.urlContext, context.maxCandidates)
-                : candidates.map((candidate: any) => ({
+                : candidates.map((candidate) => ({
                       identityName: candidate.name || 'Unknown',
                       identityId: candidate.id || undefined,
                       identityUrl: this.urlContext.identity(candidate.id),
@@ -194,10 +199,15 @@ export class EmailService {
             const workflow = await this.getWorkflow()
             if (!workflow?.id) return
 
-            const definition = await this.client.call<any>(
-                async (api: any) => {
-                    const resp = await (api.workflows as any)?.getWorkflow?.({ id: workflow.id })
-                    return (resp as any)?.data ?? resp
+            const definition = await this.client.call<unknown>(
+                async (api) => {
+                    const workflowsApi = api.workflows as {
+                        getWorkflow?: (params: { id: string }) => Promise<{ data?: unknown } | unknown>
+                    }
+                    const resp = await workflowsApi?.getWorkflow?.({ id: workflow.id! })
+                    return resp && typeof resp === 'object' && 'data' in resp
+                        ? (resp as { data?: unknown }).data
+                        : resp
                 },
                 { context: `EmailService>getWorkflow id=${workflow.id}` }
             )
@@ -273,7 +283,7 @@ export class EmailService {
         }
     }
 
-    private describeWorkflowResponse(response: any): string {
+    private describeWorkflowResponse(response: { data?: unknown; body?: unknown; error?: unknown } | null | undefined): string {
         const data = response?.data ?? response?.body ?? response?.error
         if (data === undefined || data === null) return ''
         if (typeof data === 'string') return `: ${data}`
@@ -301,7 +311,10 @@ export class EmailService {
                 EmailService.WORKFLOW_COMBINED_SAFETY_MARGIN_BYTES
             return Math.max(1024, allowed)
         }
-        return (this.config as any).maxTestWorkflowInputBytes ?? EmailService.FALLBACK_MAX_TEST_INPUT_BYTES
+        return (
+            (this.config as FusionConfig & { maxTestWorkflowInputBytes?: number }).maxTestWorkflowInputBytes ??
+            EmailService.FALLBACK_MAX_TEST_INPUT_BYTES
+        )
     }
 
     public fitEmailBodyToWorkflowLimit(
@@ -346,7 +359,7 @@ export class EmailService {
             }
 
             const identity = this.identities.getIdentityById(recipientId)
-            const attributes = ((identity as any)?.attributes || {}) as Record<string, unknown>
+            const attributes = (identity?.attributes || {}) as Record<string, unknown>
             return resolveEffectiveLocale(this.config, attributes)
         } catch (e) {
             this.log.debug(`Unable to resolve locale for identity ${recipientId}: ${e}`)
@@ -382,10 +395,13 @@ export class EmailService {
                         this.log.debug(`Unable to fetch identity ${id} for recipient email: ${e}`)
                     }
                 }
-                if (!normalized && typeof (this.identities as any).fetchIdentityProfileById === 'function') {
+                const profileFetcher = this.identities as IdentityService & {
+                    fetchIdentityProfileById?: (id: string) => Promise<unknown>
+                }
+                if (!normalized && typeof profileFetcher.fetchIdentityProfileById === 'function') {
                     try {
-                        identity = await (this.identities as any).fetchIdentityProfileById(id)
-                        normalized = this.extractIdentityEmail(identity)
+                        const profileIdentity = await profileFetcher.fetchIdentityProfileById(id)
+                        normalized = this.extractIdentityEmail(profileIdentity)
                     } catch (e) {
                         this.log.debug(`Unable to fetch identity profile ${id} for recipient email: ${e}`)
                     }
@@ -416,7 +432,7 @@ export class EmailService {
         return normalizeEmailValue(email)[0]
     }
 
-    private async getWorkflow(): Promise<any> {
+    private async getWorkflow(): Promise<WorkflowV2025> {
         if (this.workflows) {
             return this.workflows.getWorkflow()
         }
@@ -436,11 +452,13 @@ export class EmailService {
               : await accessToken
     }
 
-    private async executeWorkflowTest(params: any): Promise<any> {
+    private async executeWorkflowTest(
+        params: WorkflowsV2025ApiTestWorkflowRequest
+    ): Promise<{ status?: number; data?: unknown; body?: unknown; error?: unknown } | undefined> {
         if (this.workflows) {
             return this.workflows.testWorkflow(params)
         }
-        return this.client.call<any>((api: any) => api.workflows.testWorkflow(params), {
+        return this.client.call((api) => api.workflows.testWorkflow(params), {
             context: `EmailService>testWorkflow id=${params.id}`,
         })
     }

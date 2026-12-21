@@ -63,7 +63,7 @@ Compare Fusion accounts to identities in scope using similarity rules and option
 
 See [Matching identities](./use-guides/configuration/matching-identities.md) and [Attribute Matching Settings](./configuration/matching.md).
 
-For authoritative, Records, and Orphan source-type details, see [Getting started — Operation modes](./getting-started/index.md#operation-modes).
+For authoritative, Records, and Orphan source-type details, see [Getting started — Deployment and source types](./getting-started/index.md#deployment-and-source-types).
 
 ## When to use it
 
@@ -76,7 +76,7 @@ For authoritative, Records, and Orphan source-type details, see [Getting started
 | **Records (register-only)** | Generate and register unique attribute values (for example usernames or employee IDs) from a source without creating Fusion accounts or identities. |
 | **Orphan (match-only)** | Use supplemental directory data to improve Match scoring without ever creating identities from that source. |
 
-For full **Authoritative**, **Records**, and **Orphan** source-type behavior, see [Getting started — Operation modes](./getting-started/index.md#operation-modes).
+For full **Authoritative**, **Records**, and **Orphan** source-type behavior, see [Getting started — Deployment and source types](./getting-started/index.md#deployment-and-source-types).
 
 ## Read next
 

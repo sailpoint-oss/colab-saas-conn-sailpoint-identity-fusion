@@ -1,19 +1,7 @@
 import { logger } from '@sailpoint/connector-sdk'
+import { formatDetailSuffix } from './helpers'
 
 const PREFIX = '[config] '
-
-function formatDetailSuffix(detail: Record<string, unknown>): string {
-    if (Object.keys(detail).length === 0) return ''
-    return (
-        ' ' +
-        Object.entries(detail)
-            .map(([key, value]) => {
-                const rendered = value === undefined || value === null ? '' : String(value)
-                return rendered.includes(' ') ? `${key}="${rendered}"` : `${key}=${rendered}`
-            })
-            .join(' ')
-    )
-}
 
 function formatMessage(message: string): string {
     return `${PREFIX}${message}`
@@ -33,6 +21,6 @@ export const bootstrapLog = {
         logger.error(formatMessage(message))
     },
     detail(data: Record<string, unknown>): void {
-        logger.info(formatMessage(`DETAIL${formatDetailSuffix(data)}`))
+        logger.info(formatMessage(`DETAIL${formatDetailSuffix(data, { quoteSpaces: true })}`))
     },
 }

@@ -92,7 +92,7 @@ describe('accountListPhases — buildReportAggregationStats', () => {
         const log = new LogService({ spConnDebugLoggingEnabled: false })
         const run = new FusionRun()
         run.log = log
-        const timer = run.log.timer('test')
+        const timer = run.log.timer()
 
         const localFetchResult = {
             identitiesFound: 3,
@@ -127,7 +127,7 @@ describe('reportEpilogue recording artifacts', () => {
             recording: { mode: 'record' as const, chainName, store: 'ndjson' as const },
         } as FusionConfig
         const recording = new RecordingService(log, config)
-        const timer = log.timer('test')
+        const timer = log.timer()
         const snapshot = { version: '1', stats: { managedAccountsFound: 2 } }
 
         const registry = {
@@ -166,7 +166,7 @@ describe('reportEpilogue recording artifacts', () => {
         } as FusionConfig
         const recording = new RecordingService(log, config)
         const { registry, buildMatchingResultsSnapshot } = buildEpilogueRegistry({ recording })
-        const timer = log.timer('test')
+        const timer = log.timer()
 
         await reportEpilogue(registry, {
             isPersistent: true,
@@ -190,7 +190,7 @@ describe('reportEpilogue recording artifacts', () => {
 
     it('does not write matching-results when recording is inactive', async () => {
         const { registry, buildMatchingResultsSnapshot } = buildEpilogueRegistry({ recording: undefined })
-        const timer = registry.log.timer('test')
+        const timer = registry.log.timer()
 
         await reportEpilogue(registry, {
             isPersistent: true,
@@ -212,7 +212,7 @@ describe('reportEpilogue recording artifacts', () => {
         const aggregationSnapshot = { version: '1', stats: { managedAccountsFound: 2 } }
         const { registry } = buildEpilogueRegistry({ recording, fusionReportOnAggregation: true })
         vi.mocked(registry.reports.buildAggregationReportSnapshot).mockResolvedValue(aggregationSnapshot)
-        const timer = log.timer('test')
+        const timer = log.timer()
 
         await reportEpilogue(registry, {
             isPersistent: true,

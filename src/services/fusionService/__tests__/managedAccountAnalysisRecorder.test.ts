@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { AggregationTracker } from '../aggregationTracker'
+import { AggregationTracker } from '../../../model/aggregationTracker'
 import { ManagedAccountAnalysisRecorder } from '../managedAccountAnalysisRecorder'
 import { SourceType } from '../../../model/config'
 import { MatchCandidateType } from '../../matchingService/types'

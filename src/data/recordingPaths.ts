@@ -11,14 +11,6 @@ export type ParsedRecordingScenarioRef = {
     scenarioRef: string
 }
 
-/** @deprecated Use `ParsedRecordingScenarioRef`. */
-export type ParsedRecordingChainRef = ParsedRecordingScenarioRef & {
-    /** @deprecated Use `scenarioName`. */
-    chainName: string
-    /** @deprecated Use `scenarioRef`. */
-    chainRef: string
-}
-
 /** Sanitize a single tenant or scenario segment for filesystem use. */
 function sanitizeRecordingSegment(segment: string): string {
     return segment.replace(/[^a-zA-Z0-9_-]/g, '-').toLowerCase()
@@ -61,19 +53,6 @@ export function parseRecordingScenarioRef(scenarioRef: string, baseurl?: string)
     return { tenant, scenarioName, scenarioRef: `${tenant}/${scenarioName}` }
 }
 
-/**
- * @deprecated Use `parseRecordingScenarioRef`.
- * Parses a chain reference: `tenant/chainName` or bare `chainName` (tenant from baseurl).
- */
-export function parseRecordingChainRef(chainRef: string, baseurl?: string): ParsedRecordingChainRef {
-    const parsed = parseRecordingScenarioRef(chainRef, baseurl)
-    return {
-        ...parsed,
-        chainName: parsed.scenarioName,
-        chainRef: parsed.scenarioRef,
-    }
-}
-
 /** Cache/lifecycle key scoped by tenant and scenario name (`tenant/scenarioName`). */
 export function recordingCacheKey(scenarioRef: string, baseurl?: string): string {
     return parseRecordingScenarioRef(scenarioRef, baseurl).scenarioRef
@@ -89,15 +68,5 @@ export function recordingScenarioDir(scenarioRef: string, baseurl?: string): str
 export function recordingScenarioDirRelative(scenarioRef: string, baseurl?: string): string {
     const { tenant, scenarioName } = parseRecordingScenarioRef(scenarioRef, baseurl)
     return path.join('recordings', tenant, scenarioName)
-}
-
-/** @deprecated Use `recordingScenarioDir`. */
-export function recordingChainDir(chainRef: string, baseurl?: string): string {
-    return recordingScenarioDir(chainRef, baseurl)
-}
-
-/** @deprecated Use `recordingScenarioDirRelative`. */
-export function recordingChainDirRelative(chainRef: string, baseurl?: string): string {
-    return recordingScenarioDirRelative(chainRef, baseurl)
 }
 

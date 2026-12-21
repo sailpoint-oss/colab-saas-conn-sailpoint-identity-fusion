@@ -16,7 +16,7 @@ export const accountDiscoverSchema = async (serviceRegistry: ServiceRegistry) =>
         log.detail({ action: 'discovering account schema' })
         const timer = log.timer()
 
-        await sources.fetchAllSources()
+        await sources.fetchAllSources(true, { requireInternalRecordsPackage: false })
         const accountSchema = await schemas.buildDynamicSchema()
         res.send(accountSchema)
 

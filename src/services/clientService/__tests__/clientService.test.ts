@@ -9,7 +9,7 @@ import type { IscApiSurface } from '../iscApiSurface'
 import { getRequestAbortSignal } from '../helpers'
 
 describe('ClientService', () => {
-    let mockAdapter: Mocked<IscApiAdapter>
+    let mockAdapter: { -readonly [K in keyof IscApiAdapter]: IscApiAdapter[K] }
     let mockQueue: Mocked<ApiQueue>
     let mockLog: Mocked<LogService>
     let mockConfig: FusionConfig
@@ -666,7 +666,7 @@ describe('ClientService', () => {
 
             const ids: string[] = []
             for await (const page of gen) {
-                ids.push(...page.map((item) => item.id))
+                ids.push(...page.map((item) => (item as { id: string }).id))
                 // One timer turn is enough for the in-flight window to settle before the next pull.
                 await new Promise((resolve) => setTimeout(resolve, 0))
             }
@@ -785,7 +785,7 @@ describe('ClientService', () => {
 
         const rest: string[] = []
         for await (const page of gen) {
-            rest.push(...page.map((item) => item.id))
+            rest.push(...page.map((item) => (item as { id: string }).id))
         }
         expect(rest).toEqual(Array.from({ length: totalPages - 2 }, (_, i) => `a${i + 2}`))
     })
@@ -871,7 +871,7 @@ describe('ClientService', () => {
         const consume = (async () => {
             try {
                 for await (const page of gen) {
-                    collected.push(...page.map((item: { id: string }) => item.id))
+                    collected.push(...page.map((item) => (item as { id: string }).id))
                 }
             } catch (error: unknown) {
                 thrown = error
@@ -931,7 +931,7 @@ describe('ClientService', () => {
 
         const collected: string[] = []
         for await (const page of gen) {
-            collected.push(...page.map((item: { id: string }) => item.id))
+            collected.push(...page.map((item) => (item as { id: string }).id))
         }
 
         expect(collected).toHaveLength(13)
@@ -1230,7 +1230,7 @@ describe('ClientService', () => {
         }).rejects.toThrow(PaginationError)
 
         expect(warnText().some((line: string) => /cooldown/i.test(line))).toBe(false)
-        expect(mockAdapter.searchApi.searchPost.mock.calls.length).toBe(2)
+        expect(vi.mocked(mockAdapter.searchApi.searchPost).mock.calls.length).toBe(2)
     })
 
     // -------------------------------------------------------------------------

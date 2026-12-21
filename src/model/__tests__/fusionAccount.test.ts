@@ -124,7 +124,7 @@ describe('FusionAccount', () => {
                 nativeIdentity: 'fusion-1',
                 sourceName: 'Identity Fusion NG',
                 attributes: { statuses: ['new', 'uncorrelated'] },
-            } as Account)
+            } as unknown as Account)
 
             expect(acc.statuses).not.toContain('new')
             expect(acc.statuses).toContain('uncorrelated')
@@ -135,7 +135,7 @@ describe('FusionAccount', () => {
                 nativeIdentity: 'fusion-2',
                 sourceName: 'Identity Fusion NG',
                 attributes: { statuses: ['uncorrelated'] },
-            } as Account)
+            } as unknown as Account)
 
             expect(acc.statuses).not.toContain('new')
         })
@@ -147,7 +147,7 @@ describe('FusionAccount', () => {
                 nativeIdentity: 'fusion-lean-1',
                 sourceName: 'Identity Fusion NG',
                 attributes: { department: null, notes: undefined, name: 'Ada Wong' },
-            } as Account)
+            } as unknown as Account)
 
             expect(acc.attributeBag.current).not.toHaveProperty('department')
             expect(acc.attributeBag.current).not.toHaveProperty('notes')
@@ -159,7 +159,7 @@ describe('FusionAccount', () => {
                 nativeIdentity: 'fusion-lean-1',
                 sourceName: 'Identity Fusion NG',
                 attributes: { department: null, notes: undefined, name: 'Ada Wong' },
-            } as Account)
+            } as unknown as Account)
 
             expect(acc.attributeBag.previous).not.toHaveProperty('department')
             expect(acc.attributeBag.previous).not.toHaveProperty('notes')
@@ -171,7 +171,7 @@ describe('FusionAccount', () => {
                 nativeIdentity: 'fusion-lean-snapshot',
                 sourceName: 'Identity Fusion NG',
                 attributes: { department: null, name: 'Ada Wong' },
-            } as Account)
+            } as unknown as Account)
 
             expect(acc.attributeBag.previous).not.toBe(acc.attributeBag.current)
             expect(acc.attributeBag.previous).toEqual({ name: 'Ada Wong' })
@@ -186,7 +186,7 @@ describe('FusionAccount', () => {
                 nativeIdentity: 'fusion-lean-2',
                 sourceName: 'Identity Fusion NG',
                 attributes: { active: false, employeeNumber: 0, notes: '', reviews: [] },
-            } as Account)
+            } as unknown as Account)
 
             expect(acc.attributeBag.current.active).toBe(false)
             expect(acc.attributeBag.current.employeeNumber).toBe(0)
@@ -218,7 +218,7 @@ describe('FusionAccount', () => {
         it('Replacing the current bag omits nullish keys', () => {
             const acc = FusionAccount.fromIdentity({ id: 'id-lean', name: 'Lean Identity' } as any)
 
-            acc.setMappedAttributes({ department: null, notes: undefined, name: 'Ada Wong' })
+            acc.setMappedAttributes({ department: null, notes: undefined, name: 'Ada Wong' } as any)
 
             expect(acc.attributeBag.current).not.toHaveProperty('department')
             expect(acc.attributeBag.current).not.toHaveProperty('notes')
@@ -1303,7 +1303,7 @@ describe('FusionAccount', () => {
                     ...((extras.attributes as object) ?? {}),
                 },
                 ...Object.fromEntries(Object.entries(extras).filter(([key]) => key !== 'attributes')),
-            }) as Account
+            }) as unknown as Account
 
         const persistedFusion = (accountKeys: string[], extras: Record<string, unknown> = {}) =>
             FusionAccount.fromFusionAccount({

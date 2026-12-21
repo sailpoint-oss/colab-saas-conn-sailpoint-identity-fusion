@@ -200,7 +200,7 @@ describe('DefinitionService per base value counter', () => {
         expect(await service.getStateObject()).toEqual({ UID: { ab: 1 } })
     })
 
-    it('Kept value raises the single attribute counter', async () => {
+    it('Kept value raises the single attribute counter after registry sync', async () => {
         const service = createService([
             uniqueDef({
                 expression: 'NG$counter',
@@ -213,6 +213,7 @@ describe('DefinitionService per base value counter', () => {
 
         const kept = createAccount({ UID: 'NG015' }, 'kept')
         await service.refreshUniqueAttributes(kept)
+        await service.syncIncrementalCountersFromRegistry()
 
         const next = createAccount({}, 'next')
         await service.refreshUniqueAttributes(next)

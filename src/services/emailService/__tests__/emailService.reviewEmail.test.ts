@@ -63,7 +63,7 @@ describe('EmailService.sendFusionEmail', () => {
                         identityId: 'd3a1cb345cf34b2ea6fc5f40686cad4c',
                         name: 'Michael Eckert',
                         attributes: {},
-                    },
+                    } as any,
                     scores: [
                         {
                             attribute: 'firstname',
@@ -162,7 +162,7 @@ describe('EmailService.sendFusionEmail', () => {
                                     weightedScore: 42,
                                     fusionScore: 50,
                                     isMatch: true,
-                                },
+                                } as any,
                             ],
                         },
                     ],

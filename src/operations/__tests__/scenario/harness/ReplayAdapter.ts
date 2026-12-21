@@ -286,7 +286,7 @@ export function buildReplayContext(step: StepDefinition, context: ChainContext):
         if (!registry) {
             registry = createTestRegistry({
                 sourceConfigs: scenarioSources as any,
-                config: context.config as FusionConfig,
+                config: context.config as unknown as FusionConfig,
             })
             registry.client.wrapAdapter(() => context.replayAdapter!)
             ;(registry.log as any).crash = vi.fn()
@@ -353,7 +353,7 @@ function configureNonReplayMocks(
 
     // Mock fetchAllSources to populate managedSources from config
     registry.sources.fetchAllSources = vi.fn().mockImplementation(async () => {
-        registry.sources.managedSources = scenarioSources.map((s) => ({
+        ;(registry.sources as any).managedSources = scenarioSources.map((s) => ({
             id: (s.id as string) ?? `source-${s.name}`,
             name: s.name as string,
             config: s,
@@ -376,20 +376,20 @@ function configureNonReplayMocks(
             set.add(key)
         }
     }
-    registry.sources.run.managedAccountsById = map
+    ;(registry.sources.run as any).managedAccountsById = map
     registry.sources.run.managedAccountInventory.clear()
     for (const [key, account] of map.entries()) {
         registry.sources.run.managedAccountInventory.set(key, toManagedAccountInfo(account as any))
     }
-    registry.sources.run.managedAccountsByIdentityId = byIdentity
+    ;(registry.sources.run as any).managedAccountsByIdentityId = byIdentity
 
     registry.sources.fetchManagedAccounts = vi.fn().mockImplementation(async () => {
-        registry.sources.run.managedAccountsById = map
+        ;(registry.sources.run as any).managedAccountsById = map
         registry.sources.run.managedAccountInventory.clear()
         for (const [key, account] of map.entries()) {
             registry.sources.run.managedAccountInventory.set(key, toManagedAccountInfo(account as any))
         }
-        registry.sources.run.managedAccountsByIdentityId = byIdentity
+        ;(registry.sources.run as any).managedAccountsByIdentityId = byIdentity
     })
 
     registry.sources.fetchManagedAccount = vi
@@ -402,7 +402,7 @@ function configureNonReplayMocks(
             )
             if (account) {
                 const key = buildManagedAccountKey(account) || account.id
-                registry.sources.run.setManagedAccount(key, account)
+                registry.sources.run.setManagedAccount(key, account as any)
                 const identityId = account.identityId || account.identity?.id
                 if (identityId) {
                     let set = registry.sources.run.managedAccountsByIdentityId.get(identityId)
@@ -416,7 +416,7 @@ function configureNonReplayMocks(
         })
 
     registry.identities.fetchIdentities = vi.fn().mockImplementation(async () => {
-        registry.identities.identityCount = state.getIdentities().length
+        ;(registry.identities as any).identityCount = state.getIdentities().length
     })
     registry.identities.fetchIdentityByName = vi.fn().mockImplementation(async (name: string) => {
         const existing = state.getIdentityByName(name)
@@ -439,7 +439,7 @@ function configureNonReplayMocks(
     })
     registry.identities.fetchIdentityById = vi.fn().mockImplementation(async (id: string) => {
         console.log('registry.identities.fetchIdentityById mock called for id:', id)
-        return getOrBuildIdentity(id)
+        return getOrBuildIdentity(id, state)
     })
 
     const fusionAccounts = state.getFusionAccounts()
@@ -453,12 +453,12 @@ function configureNonReplayMocks(
     }
 
     registry.sources.fusionAccountsByNativeIdentity = fusionMap
-    registry.sources.fusionAccounts = fusionAccounts
-    registry.sources.fusionAccountCount = fusionAccounts.length
+    ;(registry.sources as any).fusionAccounts = fusionAccounts
+    ;(registry.sources as any).fusionAccountCount = fusionAccounts.length
 
     registry.sources.fetchFusionAccounts = vi.fn().mockImplementation(async () => {
         registry.sources.fusionAccountsByNativeIdentity = fusionMap
-        registry.sources.fusionAccounts = fusionAccounts
+        ;(registry.sources as any).fusionAccounts = fusionAccounts
     })
 
     registry.sources.fetchFusionAccount = vi.fn().mockImplementation(async (nativeIdentity: string) => {
@@ -530,28 +530,14 @@ function configureNonReplayMocks(
         registry.log,
         {} as any,
     )
-    registry.fusion.refreshUniqueAttributes = vi.fn().mockResolvedValue(0)
-    registry.fusion.processFusionAccounts = vi.fn().mockImplementation(async () => {
-        const processed = []
-        const state = new EntityState(context)
-        const faList = state.getFusionAccounts()
-        for (const fusionAccount of faList) {
-            // Evaluate and map attributes using real MappingService/DefinitionService logic
-            mappingService.mapAttributes(fusionAccount, registry.fusion as any)
-            await definitionService.refreshNormalAttributes(fusionAccount)
-            await definitionService.refreshUniqueAttributes(fusionAccount)
-            definitionService.refreshReverseCorrelationAttributes(fusionAccount)
-            processed.push(fusionAccount)
-        }
-        return processed
-    })
+    ;(registry.fusion as any).refreshUniqueAttributes = vi.fn().mockResolvedValue(0)
 
     registry.fusion.processFusionAccounts = vi.fn().mockImplementation(async () => {
         const processed = []
         const faList = state.getFusionAccounts()
         console.log('processFusionAccounts mock: got managed source accounts count:', faList.length)
         for (const managedSourceAccount of faList) {
-            const processedFa = await registry.fusion.processFusionAccount(managedSourceAccount)
+            const processedFa = await registry.fusion.processFusionAccount(managedSourceAccount as any)
             const managedKey = managedSourceAccount.managedKey // Use managed source account's managedKey to match what's in state
             const existingInState = state.getFusionAccount(managedKey)
             console.log(
@@ -672,7 +658,7 @@ function configureNonReplayMocks(
         const attributes = registry.schemas.getFusionAttributeSubset(fusionAccount.attributes)
         console.log(
             'getISCAccount returning attributes for',
-            nativeId,
+            managedKey,
             'keys:',
             Object.keys(attributes),
             'accounts:',
@@ -683,7 +669,7 @@ function configureNonReplayMocks(
         return {
             key: fusionAccount.key || {
                 simple: {
-                    id: nativeId,
+                    id: managedKey,
                 },
             },
             attributes,
@@ -696,7 +682,7 @@ function configureNonReplayMocks(
         const faList = state.getFusionAccounts()
         console.log('forEachISCAccount mock: state.getFusionAccounts() count:', faList.length)
         for (const account of faList) {
-            const iscAccount = await registry.fusion.getISCAccount(account)
+            const iscAccount = await registry.fusion.getISCAccount(account as any)
             console.log(
                 `forEachISCAccount mock: getISCAccount for managedKey=${account.managedKey} produced iscAccount=${!!iscAccount}`
             )
@@ -709,13 +695,13 @@ function configureNonReplayMocks(
         return { sent, eligible: faList.length }
     })
 
-    registry.fusion.streamAndClearEligibleAccounts = vi.fn().mockImplementation(async (send: (account: any) => void, predicate: any) => {
+    ;(registry.fusion as any).streamAndClearEligibleAccounts = vi.fn().mockImplementation(async (send: (account: any) => void, predicate: any) => {
         let sent = 0
         const faList = state.getFusionAccounts()
         const eligibleList = faList.filter(predicate)
         console.log('streamAndClearEligibleAccounts mock: eligible count:', eligibleList.length)
         for (const account of eligibleList) {
-            const iscAccount = await registry.fusion.getISCAccount(account)
+            const iscAccount = await registry.fusion.getISCAccount(account as any)
             if (iscAccount) {
                 send(iscAccount)
                 sent++

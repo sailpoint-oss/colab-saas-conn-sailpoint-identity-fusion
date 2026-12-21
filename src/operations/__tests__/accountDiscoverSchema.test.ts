@@ -28,11 +28,13 @@ describe('accountDiscoverSchema', () => {
     it('fetches sources, builds dynamic schema, and sends result', async () => {
         const registry = createRegistry()
         const schema = { attributes: [{ name: 'email', type: 'string' }] }
-        registry.schemas.buildDynamicSchema.mockResolvedValue(schema)
+        vi.mocked(registry.schemas.buildDynamicSchema).mockResolvedValue(schema as any)
 
         await accountDiscoverSchema(registry)
 
-        expect(registry.sources.fetchAllSources).toHaveBeenCalledTimes(1)
+        expect(registry.sources.fetchAllSources).toHaveBeenCalledWith(true, {
+            requireInternalRecordsPackage: false,
+        })
         expect(registry.schemas.buildDynamicSchema).toHaveBeenCalledTimes(1)
         expect(registry.res.send).toHaveBeenCalledWith(schema)
     })
@@ -40,7 +42,7 @@ describe('accountDiscoverSchema', () => {
     it('re-throws ConnectorError without calling crash', async () => {
         const registry = createRegistry()
         const error = new ConnectorError('Schema unavailable', ConnectorErrorType.Generic)
-        registry.schemas.buildDynamicSchema.mockRejectedValue(error)
+        vi.mocked(registry.schemas.buildDynamicSchema).mockRejectedValue(error)
 
         await expect(accountDiscoverSchema(registry)).rejects.toThrow(error)
         expect(registry.log.crash).not.toHaveBeenCalled()
@@ -48,7 +50,7 @@ describe('accountDiscoverSchema', () => {
 
     it('calls crash for unexpected errors', async () => {
         const registry = createRegistry()
-        registry.sources.fetchAllSources.mockRejectedValue(new Error('network failure'))
+        vi.mocked(registry.sources.fetchAllSources).mockRejectedValue(new Error('network failure'))
 
         await accountDiscoverSchema(registry)
 

@@ -1323,15 +1323,15 @@ describe('FormService createFusionForm', () => {
         const names = createFormDefinition.mock.calls.map((call) => call[0].body.name)
         expect(names.some((name: string) => name.endsWith(' [fr]'))).toBe(true)
         expect(names.some((name: string) => name.endsWith(' [de]'))).toBe(true)
-        const frBody = createFormDefinition.mock.calls.find((call) => call[0].body.name.endsWith(' [fr]'))[0].body
-        const deBody = createFormDefinition.mock.calls.find((call) => call[0].body.name.endsWith(' [de]'))[0].body
+        const frBody = createFormDefinition.mock.calls.find((call) => call[0].body.name.endsWith(' [fr]'))![0].body
+        const deBody = createFormDefinition.mock.calls.find((call) => call[0].body.name.endsWith(' [de]'))![0].body
         expect(toggleLabelFromDefinition(frBody.formElements)).toBe('Nouvelle identité')
         expect(toggleLabelFromDefinition(deBody.formElements)).toBe('Neue Identität')
         expect(createFormInstance).toHaveBeenCalledTimes(2)
         const frInstance = createFormInstance.mock.calls.find((call) => call[0].body.recipients[0].id === 'reviewer-fr')
         const deInstance = createFormInstance.mock.calls.find((call) => call[0].body.recipients[0].id === 'reviewer-de')
-        expect(frInstance[0].body.formInput.candidatesHtml).toContain('Seuil')
-        expect(deInstance[0].body.formInput.candidatesHtml).toContain('Schwellenwert')
+        expect(frInstance![0].body.formInput.candidatesHtml).toContain('Seuil')
+        expect(deInstance![0].body.formInput.candidatesHtml).toContain('Schwellenwert')
     })
 
     it('Localization disabled uses one English definition with no suffix', async () => {

@@ -40,7 +40,7 @@ describe('DecisionProcessor', () => {
         account.collections.statuses.add(StatusEntitlement.Candidate, 'stale')
         account.setIdentityIdAttribute('identity-pending')
         run.registerFusionAccount(account)
-        run.pendingCandidateIdentityIds.add('identity-pending')
+        run.addPendingCandidateId('identity-pending')
 
         processor.reconcilePendingFormState()
 

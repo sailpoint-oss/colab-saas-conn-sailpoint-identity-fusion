@@ -162,6 +162,13 @@ export function createOperationHandler(
         const operationAbort = new AbortController()
         const serviceRegistry = new ServiceRegistry(config, context, res, operationName)
         serviceRegistry.abortSignal = operationAbort.signal
+        const customizerInternalRecordsDir =
+            typeof input?.customizerInternalRecordsDir === 'string' && input.customizerInternalRecordsDir.trim().length > 0
+                ? input.customizerInternalRecordsDir
+                : undefined
+        if (customizerInternalRecordsDir) {
+            serviceRegistry.setCustomizerInternalRecordsDir?.(customizerInternalRecordsDir)
+        }
         const replayStepTimestamp = config.recording?.replayStepTimestamp ?? process.env.REPLAY_STEP_TIMESTAMP
         if (replayStepTimestamp) {
             serviceRegistry.run.setSimulatedTime(replayStepTimestamp)

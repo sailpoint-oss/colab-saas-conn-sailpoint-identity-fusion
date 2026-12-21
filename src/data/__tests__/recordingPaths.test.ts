@@ -1,9 +1,6 @@
 import {
-    parseRecordingChainRef,
     parseRecordingScenarioRef,
     recordingCacheKey,
-    recordingChainDir,
-    recordingChainDirRelative,
     recordingScenarioDir,
     recordingScenarioDirRelative,
 } from '../recordingPaths'
@@ -17,13 +14,6 @@ describe('recordingPaths', () => {
 
     it('resolves tenant-scoped relative scenario directory', () => {
         expect(recordingScenarioDirRelative('prod-baseline', baseurl)).toBe('recordings/acme/prod-baseline')
-    })
-
-    it('keeps deprecated chain directory aliases', () => {
-        expect(recordingChainDir('prod-baseline', baseurl)).toBe(recordingScenarioDir('prod-baseline', baseurl))
-        expect(recordingChainDirRelative('prod-baseline', baseurl)).toBe(
-            recordingScenarioDirRelative('prod-baseline', baseurl)
-        )
     })
 
     it('isolates scenarios with the same name across tenants', () => {
@@ -46,13 +36,6 @@ describe('recordingPaths', () => {
             scenarioName: 'fernando',
             scenarioRef: 'company12926-poc/fernando',
         })
-        expect(parseRecordingChainRef('company12926-poc/fernando')).toEqual({
-            tenant: 'company12926-poc',
-            scenarioName: 'fernando',
-            scenarioRef: 'company12926-poc/fernando',
-            chainName: 'fernando',
-            chainRef: 'company12926-poc/fernando',
-        })
         expect(recordingScenarioDir('company12926-poc/fernando')).toMatch(
             /recordings[/\\]company12926-poc[/\\]fernando$/
         )
@@ -61,6 +44,5 @@ describe('recordingPaths', () => {
 
     it('rejects trailing slash without scenario name', () => {
         expect(() => parseRecordingScenarioRef('company12926-poc/')).toThrow(/scenario name is missing/)
-        expect(() => parseRecordingChainRef('company12926-poc/')).toThrow(/scenario name is missing/)
     })
 })

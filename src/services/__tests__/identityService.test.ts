@@ -372,7 +372,7 @@ describe('IdentityService.ensureIdentityById', () => {
     it('returns cached identity without API calls', async () => {
         const owner = makeIdentity('owner-cached')
         const { service, client } = makeService()
-        service.run.addIdentity(owner.id!, owner)
+        ;(service as any).run.addIdentity(owner.id!, owner)
 
         const result = await service.ensureIdentityById('owner-cached')
 
@@ -614,7 +614,7 @@ describe('IdentityService.hydrateMissingIdentitiesById alias repair', () => {
 
     it('replaces a cached blank Search name with the profile alias', async () => {
         const { service, client } = makeService()
-        service.run.addIdentity('2ac5f4d9', { id: '2ac5f4d9', name: '' } as IdentityDocument)
+        ;(service as any).run.addIdentity('2ac5f4d9', { id: '2ac5f4d9', name: '' } as IdentityDocument)
         ;(client.call as Mock).mockImplementation(async (_fn: any, policy: any) => {
             if (policy?.context === 'IdentityService>fetchIdentityProfileById getIdentity') {
                 return {

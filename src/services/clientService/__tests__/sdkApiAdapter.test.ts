@@ -124,8 +124,8 @@ describe('SdkApiAdapter', () => {
         const accountsApi = adapter.accountsApi
         const searchApi = adapter.searchApi
 
-        expect(accountsApi.config).toBe(adapter.config)
-        expect(searchApi.config).toBe(adapter.config)
+        expect((accountsApi as any).config).toBe(adapter.config)
+        expect((searchApi as any).config).toBe(adapter.config)
     })
 
     it('registers a dedicated axios instance with request interceptor', () => {

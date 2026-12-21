@@ -17,6 +17,7 @@ function createRegistry() {
     const definition = {
         initializeCounters: vi.fn().mockResolvedValue(undefined),
         registerUniqueValuesFromManagedSourceAccounts: vi.fn(),
+        syncIncrementalCountersFromRegistry: vi.fn().mockResolvedValue(undefined),
         refreshUniqueAttributes: vi.fn().mockResolvedValue(undefined),
     }
     const fusion = {
@@ -62,6 +63,7 @@ describe('resetAction', () => {
             ATTR_OPS_RESET,
             expect.objectContaining({ fusion: registry.fusion, sources: registry.sources })
         )
+        expect(registry.definition.syncIncrementalCountersFromRegistry).toHaveBeenCalledTimes(1)
         expect(registry.definition.refreshUniqueAttributes).toHaveBeenCalledWith(rebuilt)
         expect(fusionAccount.attributes).toEqual({
             id: 'NG000147',

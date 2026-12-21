@@ -11,7 +11,7 @@ function makeAccount(index: number, sourceId = 'src-ad-1'): Account {
         attributes: { mail: `user-${index}@example.com`, department: 'Eng' },
         disabled: false,
         uncorrelated: true,
-    } as Account
+    } as unknown as Account
 }
 
 describe('CompressedBlockMap', () => {

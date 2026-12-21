@@ -114,7 +114,6 @@ function buildDispatcher(config: FusionConfig) {
         log,
         config,
         commandType: StandardCommand.StdAccountList,
-        getTracker: () => tracker,
     })
 
     run.analysisRecorder = new ManagedAccountAnalysisRecorder({
@@ -134,7 +133,6 @@ function buildDispatcher(config: FusionConfig) {
         log,
         run,
         matchingService,
-        correlationManager: { applyPerSourceCorrelationIfNeeded: vi.fn().mockResolvedValue(undefined) } as any,
         definitionService,
         mappingService,
         accountAssembly,

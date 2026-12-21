@@ -89,7 +89,7 @@ describe('accountCreate', () => {
         )
         expect(registry.fusion.preProcessFusionAccounts).toHaveBeenCalledTimes(1)
         expect(registry.fusion.processIdentity).toHaveBeenCalledWith({ id: 'id-1', name: 'Alice Doe' })
-        expect(registry.fusion.getFusionIdentity().collections.statuses.add).toHaveBeenCalledWith(
+        expect(registry.fusion.getFusionIdentity('id-1')!.collections.statuses.add).toHaveBeenCalledWith(
             StatusEntitlement.Requested,
             'Status set by accountCreate operation'
         )
@@ -131,7 +131,7 @@ describe('accountCreate', () => {
             attributes: { name: 'Alice Doe' },
         } as any)
 
-        expect(registry.fusion.getISCAccount).toHaveBeenCalledWith(registry.fusion.getFusionIdentity())
+        expect(registry.fusion.getISCAccount).toHaveBeenCalledWith(registry.fusion.getFusionIdentity('id-1'))
     })
 
     it('does not rebuild a Fusion account that processIdentity just created', async () => {
@@ -165,7 +165,7 @@ describe('accountCreate', () => {
 
         expect(executeActions).toHaveBeenCalledTimes(1)
         expect(executeActions).toHaveBeenCalledWith(
-            registry.fusion.getFusionIdentity(),
+            registry.fusion.getFusionIdentity('id-1'),
             { op: expect.anything(), attribute: 'actions', value: 'report' },
             registry
         )

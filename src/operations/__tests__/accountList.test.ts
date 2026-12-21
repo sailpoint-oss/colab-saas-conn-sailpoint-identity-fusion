@@ -20,10 +20,8 @@ function createTwoSweepRegistry(scenario: AggregationScenario) {
     const dataBySweep = scenario.sweepData
     const decisionHistory: string[][] = []
 
-    const { registry, sources } = createMockRegistry(scenario.sourceConfigs)
-    const forms = registry.forms
-    const identities = registry.identities
-    const fusion = registry.fusion
+    const { registry, sources, identities, fusion } = createMockRegistry(scenario.sourceConfigs)
+    const forms = registry.forms as any
     const res = registry.res
 
     sources.getSourceByName.mockImplementation((sourceName: string) =>

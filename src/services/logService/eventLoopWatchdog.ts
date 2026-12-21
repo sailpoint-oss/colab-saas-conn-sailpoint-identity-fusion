@@ -1,6 +1,7 @@
 import { writeSync } from 'fs'
 import { PerformanceObserver } from 'perf_hooks'
 import type { LogService } from './logService'
+import { formatMb } from './helpers'
 import { FETCH_POPULATIONS, type OperationRunContext } from './operationRunContext'
 
 /** Sampling cadence — bounds how precisely a blocked window can be attributed. */
@@ -58,10 +59,6 @@ export function formatRunContextLabel(runContext: OperationRunContext | null | u
 
 function formatBlockedSeconds(blockedMs: number): string {
     return `${(blockedMs / 1000).toFixed(1)}s`
-}
-
-function formatMb(bytes: number): string {
-    return (bytes / 1024 / 1024).toFixed(2)
 }
 
 /**

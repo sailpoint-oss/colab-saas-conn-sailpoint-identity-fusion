@@ -283,7 +283,7 @@ export class ClientService {
         return this.adapter.config
     }
 
-    public get accessToken(): any {
+    public get accessToken(): Configuration['accessToken'] {
         return this.adapter.config.accessToken
     }
 
@@ -359,14 +359,14 @@ export class ClientService {
     ): Promise<T[]>
 
     public call<T>(
-        fn: (api: IscApiSurface, params: any) => Promise<{ data: T[]; headers?: any }>,
+        fn: (api: IscApiSurface, params: any) => Promise<{ data: T[]; headers?: Record<string, unknown> }>,
         policy: PaginatePolicy & { paginate: { mode: 'parallel' } }
     ): AsyncGenerator<T[], void, unknown>
 
     public async call<T>(
         fn: (
             api: IscApiSurface,
-            params: { search: any; limit: number; count?: boolean }
+            params: { search: Record<string, unknown>; limit: number; count?: boolean }
         ) => Promise<{ data: unknown[] }>,
         policy: PaginatePolicy & { paginate: { mode: 'searchAfter' } }
     ): Promise<T[]>
@@ -637,7 +637,7 @@ export class ClientService {
     }
 
     private async *paginateParallelForCall<T>(
-        fn: (api: IscApiSurface, params: any) => Promise<{ data: T[]; headers?: any }>,
+        fn: (api: IscApiSurface, params: any) => Promise<{ data: T[]; headers?: Record<string, unknown> }>,
         paginate: { baseParams?: Record<string, unknown>; limit?: number; batchSize?: number },
         policy: CallPolicy
     ): AsyncGenerator<T[], void, unknown> {
@@ -653,7 +653,7 @@ export class ClientService {
 
         const initialResponse = await this.loadWithCircuit(
             () =>
-                this.executePage<{ data: T[]; headers?: any }>(
+                this.executePage<{ data: T[]; headers?: Record<string, unknown> }>(
                     () => fn(api, { ...bp, limit: eps, offset: 0, count: true }),
                     {
                         priority: policy.priority,
@@ -673,7 +673,7 @@ export class ClientService {
             return
         }
 
-        const totalCount = parseInt(initialResponse.headers?.['x-total-count'] || '0', 10)
+        const totalCount = parseInt(String(initialResponse.headers?.['x-total-count'] ?? '0'), 10)
         const fetchCeiling = limit != null ? Math.min(totalCount, limit) : totalCount
         policy.onPageProgress?.(initialItems.length, totalCount > 0 ? fetchCeiling : undefined)
         yield initialItems
@@ -744,9 +744,9 @@ export class ClientService {
     private async paginateSearchAfter<T>(
         fn: (
             api: IscApiSurface,
-            params: { search: any; limit: number; count?: boolean }
+            params: { search: Record<string, unknown>; limit: number; count?: boolean }
         ) => Promise<{ data: unknown[] }>,
-        paginate: { search: any },
+        paginate: { search: Record<string, unknown> },
         policy: CallPolicy
     ): Promise<T[]> {
         const api = this.apiSurface

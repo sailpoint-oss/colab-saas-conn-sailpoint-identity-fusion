@@ -442,6 +442,7 @@ describe('pruneIdentityDocumentAttributes', () => {
     it('preserves all core identity attributes even when referenced set is empty', () => {
         const identity: IdentityDocument = {
             id: 'id-456',
+            name: 'jane.smith',
             attributes: {
                 id: 'id-456',
                 name: 'jane.smith',
@@ -476,10 +477,10 @@ describe('pruneIdentityDocumentAttributes', () => {
     })
 
     it('returns identity untouched when attributes or referenced set is undefined', () => {
-        const idWithoutAttrs: IdentityDocument = { id: 'id-1' }
+        const idWithoutAttrs: IdentityDocument = { id: 'id-1', name: 'id-1' }
         expect(pruneIdentityDocumentAttributes(idWithoutAttrs, new Set(['dept']))).toBe(idWithoutAttrs)
 
-        const idWithAttrs: IdentityDocument = { id: 'id-2', attributes: { foo: 'bar' } }
+        const idWithAttrs: IdentityDocument = { id: 'id-2', name: 'id-2', attributes: { foo: 'bar' } }
         expect(pruneIdentityDocumentAttributes(idWithAttrs, undefined)).toBe(idWithAttrs)
         expect(idWithAttrs.attributes).toEqual({ foo: 'bar' })
     })
@@ -489,6 +490,7 @@ describe('filterIdentityAccounts', () => {
     it('keeps only Fusion and managed source accounts and strips extra fields', () => {
         const identity: IdentityDocument = {
             id: 'id-789',
+            name: 'jdoe',
             accounts: [
                 {
                     id: 'acc-fusion',
@@ -550,6 +552,7 @@ describe('filterIdentityAccounts', () => {
     it('copies identity-search accountId onto nativeIdentity so blend and rebuild can read it', () => {
         const identity: IdentityDocument = {
             id: 'id-search',
+            name: 'Jane Doe',
             accounts: [
                 {
                     id: 'acc-ad',
@@ -575,7 +578,7 @@ describe('filterIdentityAccounts', () => {
     })
 
     it('handles identity with no accounts or undefined accounts safely', () => {
-        const identity: IdentityDocument = { id: 'id-no-acc' }
+        const identity: IdentityDocument = { id: 'id-no-acc', name: 'no-acc' }
         filterIdentityAccounts(identity, {
             fusionSourceId: 'fusion-1',
             managedSourceNames: new Set(['HR']),

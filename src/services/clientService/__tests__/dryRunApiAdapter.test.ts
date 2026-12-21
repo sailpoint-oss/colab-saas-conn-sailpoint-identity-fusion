@@ -28,7 +28,7 @@ function createInnerMock() {
         identityProfilesApi: {},
         identityAttributesApi: {},
         machineAccountsApi: {},
-    } satisfies IscApiAdapter
+    } as unknown as IscApiAdapter
 }
 
 describe('DryRunApiAdapter', () => {

@@ -31,7 +31,7 @@ export function resolveInternalRecordsDir(baseDir: string = __dirname): string |
 }
 
 /**
- * Adds the packaged Internal Record directory to a `beforeStdAccountList` input.
+ * Adds the packaged Internal Record directory to a `beforeStd*` customizer input.
  * Omits the directory when the package has no manifest, and never adds a unique-value index directory.
  *
  * @param input - Input object Identity Security Cloud passed to the hook
@@ -44,18 +44,27 @@ export function withInternalRecordsLocation<T extends Record<string, unknown>>(
 ): T & { customizerInternalRecordsDir?: string } {
     const customizerInternalRecordsDir = resolveInternalRecordsDir(baseDir)
     return {
-        ...input,
+        ...(input ?? ({} as T)),
         ...(customizerInternalRecordsDir ? { customizerInternalRecordsDir } : {}),
     }
 }
 
 /**
  * SaaS Connectivity customizer entry point for Records Customizer.
- * Returns the packaged Internal Record directory (configuration, manifest, and shards)
- * and does not return a unique-value index directory.
+ * Attaches the packaged Internal Record directory (configuration, manifest, and shards)
+ * to every supported `beforeStd*` connector operation and never adds a unique-value index directory.
  */
-export const connectorCustomizer = async () => {
-    return createConnectorCustomizer().beforeStdAccountList(async (_context, input) => {
-        return withInternalRecordsLocation(input)
-    })
+export const connectorCustomizer = async (baseDir: string = __dirname) => {
+    const attach = async <T extends Record<string, unknown>>(_context: unknown, input: T) =>
+        withInternalRecordsLocation(input, baseDir)
+
+    return createConnectorCustomizer()
+        .beforeStdTestConnection(attach)
+        .beforeStdAccountList(attach)
+        .beforeStdAccountRead(attach)
+        .beforeStdAccountCreate(attach)
+        .beforeStdAccountUpdate(attach)
+        .beforeStdAccountEnable(attach)
+        .beforeStdAccountDisable(attach)
+        .beforeStdEntitlementList(attach)
 }

@@ -34,7 +34,7 @@ flowchart LR
 
 Each capability works independently or together. For **matching**, the Fusion source is usually **authoritative** so it decides which accounts create identities and which correlate to existing ones. For **mapping and defining only** (unique IDs, consolidated attributes), Fusion is often deployed as a side-car — authoritative mode is optional.
 
-Operation modes (**Authoritative**, **Records**, **Orphan**) change how each step behaves at the edges. See [Getting started — Operation modes](docs/getting-started/index.md#operation-modes).
+Operation modes (**Authoritative**, **Records**, **Orphan**) change how each step behaves at the edges. See [Getting started — Deployment and source types](docs/getting-started/index.md#deployment-and-source-types).
 
 ## When to use it
 
@@ -63,7 +63,7 @@ Preview locally: `npm run docs:serve` (see [docs/README.md](docs/README.md) for 
 
 Release history: [CHANGELOG.md](CHANGELOG.md) (mirrored on the [documentation site](https://fernando-delosrios-sp.github.io/colab-saas-conn-sailpoint-identity-fusion/CHANGELOG/) after `npm run docs:prepare`).
 
-Latest improvement (2026-11-02): account list keeps Fusion accounts through matching and releases them as Output sends them — see [CHANGELOG.md](CHANGELOG.md).
+Latest release (**v2.2.0**): compressed in-memory aggregation storage, bounded-memory sweeps, incremental counter registry sync, Internal Record source configuration, connector build stamps, and scoped identity correlation fixes — see [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 

@@ -4,7 +4,7 @@ import * as path from 'path'
 import { createRequire } from 'node:module'
 import { writePassingScenario } from './fixtures/minimalRecordingFixture'
 
-const require = createRequire(import.meta.url)
+const cjsRequire = createRequire(__filename)
 const {
     buildStepCommand,
     loadStepTimestamps,
@@ -12,7 +12,7 @@ const {
     runScenarioReplay,
     validateScenarioDir,
     writeReplayReport,
-} = require('../../../../scripts/lib/scenario-replay-lib.cjs')
+} = cjsRequire('../../../../scripts/lib/scenario-replay-lib.cjs')
 
 describe('scenario replay orchestrator', () => {
     let tempDir: string

@@ -931,7 +931,7 @@ describe('SourceService reverse correlation setup hardening', () => {
         ).rejects.toThrow('Reverse correlation setup is inconsistent')
     })
 
-    it.each(['record', 'orphan'] as const)(
+    it.each([SourceType.Record, SourceType.Orphan] as const)(
         'runs minimal reverse correlation phases for sourceType=%s (identity attribute + managed correlation only)',
         async (sourceType) => {
             const { service } = createService({
@@ -998,7 +998,7 @@ describe('SourceService authoritative reverse correlation identity profile mappi
             sourceType: SourceType.Authoritative,
             config: undefined,
         }
-        const managedSource = service.run.sourcesByName.get('HR Source')
+        const managedSource = service.run.sourcesByName.get('HR Source')!
         ;(service as any).fusionSourceIdValue = 'fusion-source-id'
         ;(service as any).sourcesById = new Map([
             [fusionSource.id, fusionSource],
@@ -1047,7 +1047,7 @@ describe('SourceService authoritative reverse correlation identity profile mappi
             sourceType: SourceType.Authoritative,
             config: undefined,
         }
-        const managedSource = service.run.sourcesByName.get('HR Source')
+        const managedSource = service.run.sourcesByName.get('HR Source')!
         ;(service as any).fusionSourceIdValue = 'fusion-source-id'
         ;(service as any).sourcesById = new Map([
             [fusionSource.id, fusionSource],

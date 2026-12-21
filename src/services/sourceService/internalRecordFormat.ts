@@ -327,7 +327,7 @@ function writeFrame(chunks: Buffer[], values: string[]): void {
     }
 }
 
-function listDumpFileNames(recordsDir: string): string[] {
+export function listDumpFileNames(recordsDir: string): string[] {
     if (!fs.existsSync(recordsDir)) return []
     return fs
         .readdirSync(recordsDir)

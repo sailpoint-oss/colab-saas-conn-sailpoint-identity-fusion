@@ -105,7 +105,7 @@ describe('ServiceRegistry.activateDryRunMode', () => {
         } as any)
         client.wrapAdapter((adapter) => new DryRunApiAdapter(adapter))
 
-        await (client.accountsApi as any).updateAccount({ id: 'acct-1' })
+        await (client as any).accountsApi.updateAccount({ id: 'acct-1' })
 
         expect(inner.accountsApi.updateAccount).not.toHaveBeenCalled()
     })

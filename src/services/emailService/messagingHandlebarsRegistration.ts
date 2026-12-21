@@ -32,12 +32,23 @@ function formatDateYmd(date: string | Date): string {
     return `${year}/${month}/${day}`
 }
 
+interface ScoreEntry {
+    attribute?: unknown
+    score?: unknown
+    isMatch?: unknown
+}
+
+function resolveHelperLocale(options?: Handlebars.HelperOptions): string | undefined {
+    const root = (options?.data as { root?: { locale?: unknown } } | undefined)?.root
+    return typeof root?.locale === 'string' ? root.locale : undefined
+}
+
 function buildProcessingStatsCards(
-    stats: Record<string, any>,
+    stats: Record<string, unknown>,
     locale: string | undefined
 ): Array<{ label: string; value: string }> {
     const cards: Array<{ label: string; value: string }> = []
-    const pushCard = (labelKey: string, value: any): void => {
+    const pushCard = (labelKey: string, value: unknown): void => {
         if (missing(value)) return
         cards.push({ label: translate(labelKey, locale), value: String(value) })
     }
@@ -61,8 +72,8 @@ function registerFormatHelpers(): void {
     const emailAddressPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
     const accountAttrMaxChars = maxDisplayCharsForAccountAttributeValue()
 
-    Handlebars.registerHelper('formatAttribute', function (this: any, value: unknown, options: any) {
-        const locale = options?.data?.root?.locale
+    Handlebars.registerHelper('formatAttribute', function (this: unknown, value: unknown, options: Handlebars.HelperOptions) {
+        const locale = resolveHelperLocale(options)
         if (!isDefined(value)) {
             return translate('not_available', locale)
         }
@@ -72,21 +83,23 @@ function registerFormatHelpers(): void {
         return String(value)
     })
 
-    Handlebars.registerHelper('i18n', function (this: any, key: string, options: any) {
-        const locale = options?.data?.root?.locale
+    Handlebars.registerHelper('i18n', function (this: unknown, key: string, options: Handlebars.HelperOptions) {
+        const locale = resolveHelperLocale(options)
         return translate(key, locale)
     })
 
     /** Same as `i18n`, but the label can never wrap even when a mail client drops `white-space:nowrap`. */
-    Handlebars.registerHelper('i18nNoWrap', function (this: any, key: string, options: any) {
-        const locale = options?.data?.root?.locale
+    Handlebars.registerHelper('i18nNoWrap', function (this: unknown, key: string, options: Handlebars.HelperOptions) {
+        const locale = resolveHelperLocale(options)
         const escaped = Handlebars.escapeExpression(translate(key, locale))
         return new Handlebars.SafeString(escaped.replace(/\s+/g, '&nbsp;'))
     })
 
     /** Renders attribute values; long text is shortened with a character budget; emails become mailto links (triple braces in templates). */
-    Handlebars.registerHelper('formatAccountAttributeValue', function (this: any, _attributeKey: unknown, value: unknown, options: any) {
-        const locale = options?.data?.root?.locale
+    Handlebars.registerHelper(
+        'formatAccountAttributeValue',
+        function (this: unknown, _attributeKey: unknown, value: unknown, options: Handlebars.HelperOptions) {
+            const locale = resolveHelperLocale(options)
         if (!isDefined(value)) {
             return translate('not_available', locale)
         }
@@ -115,8 +128,8 @@ function registerFormatHelpers(): void {
         return new Handlebars.SafeString(`<a href="${href}" title="${escFull}" style="${linkStyle}">${escDisplay}</a>`)
     })
 
-    Handlebars.registerHelper('formatScores', function (this: any, scores: any[], options: any) {
-        const locale = options?.data?.root?.locale
+    Handlebars.registerHelper('formatScores', function (this: unknown, scores: ScoreEntry[], options: Handlebars.HelperOptions) {
+        const locale = resolveHelperLocale(options)
         if (!scores || scores.length === 0) {
             return translate('not_available', locale)
         }
@@ -145,15 +158,15 @@ function registerFormatHelpers(): void {
         return formatDateYmd(date)
     })
 
-    Handlebars.registerHelper('algorithmLabel', function (this: any, algorithm: string | undefined, options: any) {
-        const locale = options?.data?.root?.locale
+    Handlebars.registerHelper('algorithmLabel', function (this: unknown, algorithm: string | undefined, options: Handlebars.HelperOptions) {
+        const locale = resolveHelperLocale(options)
         if (!algorithm) return translate('not_available', locale)
         const labelKey = ALGORITHM_LABEL_KEYS[String(algorithm)]
         return labelKey ? translate(labelKey, locale) : String(algorithm)
     })
 
-    Handlebars.registerHelper('localizedScoreAttributeLabel', function (this: any, attribute: string | undefined, options: any) {
-        const locale = options?.data?.root?.locale
+    Handlebars.registerHelper('localizedScoreAttributeLabel', function (this: unknown, attribute: string | undefined, options: Handlebars.HelperOptions) {
+        const locale = resolveHelperLocale(options)
         return resolveScoreAttributeLabel(attribute, locale)
     })
 }
@@ -207,8 +220,8 @@ function registerComparisonHelpers(): void {
 }
 
 function registerReportHelpers(): void {
-    Handlebars.registerHelper('sourceTypeLabel', function (this: any, sourceType: string, options: any) {
-        const locale = options?.data?.root?.locale
+    Handlebars.registerHelper('sourceTypeLabel', function (this: unknown, sourceType: string, options: Handlebars.HelperOptions) {
+        const locale = resolveHelperLocale(options)
         const labels: Record<string, string> = {
             authoritative: translate('authoritative', locale),
             record: translate('record', locale),
@@ -217,10 +230,10 @@ function registerReportHelpers(): void {
         return labels[sourceType] ?? sourceType
     })
 
-    Handlebars.registerHelper('chunk', (arr: any[], size: any) => {
+    Handlebars.registerHelper('chunk', (arr: unknown[], size: unknown) => {
         const n = Math.max(1, Number.parseInt(String(size), 10) || 1)
         if (!Array.isArray(arr) || arr.length === 0) return []
-        const out: any[] = []
+        const out: unknown[][] = []
         for (let i = 0; i < arr.length; i += n) {
             const row = arr.slice(i, i + n)
             while (row.length < n) row.push(null)
@@ -229,8 +242,8 @@ function registerReportHelpers(): void {
         return out
     })
 
-    Handlebars.registerHelper('processingStatsCards', function (this: any, stats: Record<string, any>, options: any) {
-        const locale = options?.data?.root?.locale
+    Handlebars.registerHelper('processingStatsCards', function (this: unknown, stats: Record<string, unknown>, options: Handlebars.HelperOptions) {
+        const locale = resolveHelperLocale(options)
         if (!stats || typeof stats !== 'object') return []
         return buildProcessingStatsCards(stats, locale)
     })

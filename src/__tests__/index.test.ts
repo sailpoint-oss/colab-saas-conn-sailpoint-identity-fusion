@@ -118,19 +118,23 @@ describe('connector factory', () => {
 
         const entitlementListCall = calls.find((c: any) => c[0] === 'entitlementList')
 
-        expect(accountReadCall[2].errorMessage({ identity: 'test-user' })).toBe('Failed to read account test-user')
-        expect(accountCreateCall[2].errorMessage({ identity: 'test-user', attributes: { name: 'Test User' } })).toBe(
+        expect(accountReadCall?.[2].errorMessage({ identity: 'test-user' })).toBe('Failed to read account test-user')
+        expect(accountCreateCall?.[2].errorMessage({ identity: 'test-user', attributes: { name: 'Test User' } })).toBe(
             'Failed to create account Test User'
         )
-        expect(accountCreateCall[2].errorMessage({ identity: 'test-user', attributes: {} })).toBe(
+        expect(accountCreateCall?.[2].errorMessage({ identity: 'test-user', attributes: {} })).toBe(
             'Failed to create account test-user'
         )
-        expect(accountUpdateCall[2].errorMessage({ identity: 'test-user' })).toBe('Failed to update account test-user')
-        expect(accountEnableCall[2].errorMessage({ identity: 'test-user' })).toBe('Failed to enable account test-user')
-        expect(accountDisableCall[2].errorMessage({ identity: 'test-user' })).toBe(
+        expect(accountUpdateCall?.[2].errorMessage({ identity: 'test-user' })).toBe(
+            'Failed to update account test-user'
+        )
+        expect(accountEnableCall?.[2].errorMessage({ identity: 'test-user' })).toBe(
+            'Failed to enable account test-user'
+        )
+        expect(accountDisableCall?.[2].errorMessage({ identity: 'test-user' })).toBe(
             'Failed to disable account test-user'
         )
-        expect(entitlementListCall[2].errorMessage({ type: 'group' })).toBe(
+        expect(entitlementListCall?.[2].errorMessage({ type: 'group' })).toBe(
             'Failed to list entitlements for type group'
         )
     })

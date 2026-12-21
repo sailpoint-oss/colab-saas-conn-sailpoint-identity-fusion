@@ -745,7 +745,7 @@ describe('ReportService', () => {
     })
 
     it('emails the aggregation report title to global owners', async () => {
-        const sendEmail = vi.fn(async () => undefined)
+        const sendEmail = vi.fn(async (..._args: any[]) => undefined)
         const { service } = createService({
             sources: { fetchGlobalOwnerIdentityIds: vi.fn(async () => ['owner-1']) },
             identities: {
@@ -769,7 +769,7 @@ describe('ReportService', () => {
     })
 
     it('keeps the tracker alive for the emailed report when a recording snapshot is built first', async () => {
-        const sendEmail = vi.fn(async () => undefined)
+        const sendEmail = vi.fn(async (..._args: any[]) => undefined)
         const tracker = { matchAccounts: [{ accountName: 'patti.jones [MelonHRM]' }] }
         const generateReport = vi.fn((t: any, _includeNonMatches?: boolean, _stats?: any, options?: any) => {
             const matches = t.matchAccounts.length
@@ -799,7 +799,7 @@ describe('ReportService', () => {
     })
 
     it('emails the Fusion report title to global owners', async () => {
-        const sendEmail = vi.fn(async () => undefined)
+        const sendEmail = vi.fn(async (..._args: any[]) => undefined)
         const { service } = createService({
             sources: { fetchGlobalOwnerIdentityIds: vi.fn(async () => ['owner-1']) },
             identities: {

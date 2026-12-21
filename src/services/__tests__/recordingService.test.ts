@@ -7,7 +7,7 @@ import * as path from 'path'
 import { NdjsonRecordingStore } from '../recordingService/ndjsonRecordingStore'
 import * as os from 'os'
 import { allocateStepIndex } from '../recordingService/recordingStepCounter'
-import { recordingChainDir } from '../../data/recordingPaths'
+import { recordingScenarioDir } from '../../data/recordingPaths'
 
 describe('RecordingService', () => {
     afterEach(() => {
@@ -257,7 +257,7 @@ describe('allocateStepIndex', () => {
 describe('NdjsonRecordingStore', () => {
     it('seeds api-log entry count from an existing file', () => {
         const chainName = `ndjson-seed-${Date.now()}`
-        const dir = recordingChainDir(chainName)
+        const dir = recordingScenarioDir(chainName)
         fs.mkdirSync(dir, { recursive: true })
         fs.writeFileSync(path.join(dir, 'api-log.ndjson'), '{"api":"a"}\n{"api":"b"}\n')
 

@@ -5,16 +5,11 @@ import { ApiLogEntry } from './recordingApiAdapter'
 import { ConnectorError } from '@sailpoint/connector-sdk'
 import { isWriteMethod, stableApiCallKey } from './apiWriteClassification'
 import { loadRecordingApiLog } from '../recordingService/recordingStore'
+import { normalizeApiLogEntry } from '../recordingService/ndjsonRecordingStore'
 import { forEachNdjsonLine } from '../../utils/ndjson'
 
 function stableKey(apiName: string, method: string, args: unknown[]): string {
     return stableApiCallKey(apiName, method, args)
-}
-
-function normalizeApiLogEntry(raw: ApiLogEntry): ApiLogEntry {
-    const api = raw.api ?? raw.getter ?? ''
-    const getter = raw.getter ?? raw.api ?? api
-    return { ...raw, api, getter }
 }
 
 export class ReplayApiAdapter implements IscApiAdapter {
@@ -117,7 +112,7 @@ export class ReplayApiAdapter implements IscApiAdapter {
         return this.assertRecordedResponse(apiName, method, args, key)
     }
 
-    private createApiProxy(apiName: string): Record<string, unknown> {
+    private createApiProxy<T>(apiName: string): T {
         return new Proxy(
             {} as Record<string, unknown>,
             {
@@ -125,22 +120,22 @@ export class ReplayApiAdapter implements IscApiAdapter {
                     return (...args: unknown[]) => this.resolveReplayCall(apiName, method, args)
                 },
             }
-        ) as Record<string, unknown>
+        ) as unknown as T
     }
 
-    get accountsApi() { return this.createApiProxy('accounts') as any }
-    get identitiesApi() { return this.createApiProxy('identities') as any }
-    get searchApi() { return this.createApiProxy('search') as any }
-    get sourcesApi() { return this.createApiProxy('sources') as any }
-    get customFormsApi() { return this.createApiProxy('customForms') as any }
-    get workflowsApi() { return this.createApiProxy('workflows') as any }
-    get entitlementsApi() { return this.createApiProxy('entitlements') as any }
-    get transformsApi() { return this.createApiProxy('transforms') as any }
-    get governanceGroupsApi() { return this.createApiProxy('governanceGroups') as any }
-    get taskManagementApi() { return this.createApiProxy('taskManagement') as any }
-    get identityProfilesApi() { return this.createApiProxy('identityProfiles') as any }
-    get identityAttributesApi() { return this.createApiProxy('identityAttributes') as any }
-    get machineAccountsApi() { return this.createApiProxy('machineAccounts') as any }
+    get accountsApi(): IscApiAdapter['accountsApi'] { return this.createApiProxy('accounts') }
+    get identitiesApi(): IscApiAdapter['identitiesApi'] { return this.createApiProxy('identities') }
+    get searchApi(): IscApiAdapter['searchApi'] { return this.createApiProxy('search') }
+    get sourcesApi(): IscApiAdapter['sourcesApi'] { return this.createApiProxy('sources') }
+    get customFormsApi(): IscApiAdapter['customFormsApi'] { return this.createApiProxy('customForms') }
+    get workflowsApi(): IscApiAdapter['workflowsApi'] { return this.createApiProxy('workflows') }
+    get entitlementsApi(): IscApiAdapter['entitlementsApi'] { return this.createApiProxy('entitlements') }
+    get transformsApi(): IscApiAdapter['transformsApi'] { return this.createApiProxy('transforms') }
+    get governanceGroupsApi(): IscApiAdapter['governanceGroupsApi'] { return this.createApiProxy('governanceGroups') }
+    get taskManagementApi(): IscApiAdapter['taskManagementApi'] { return this.createApiProxy('taskManagement') }
+    get identityProfilesApi(): IscApiAdapter['identityProfilesApi'] { return this.createApiProxy('identityProfiles') }
+    get identityAttributesApi(): IscApiAdapter['identityAttributesApi'] { return this.createApiProxy('identityAttributes') }
+    get machineAccountsApi(): IscApiAdapter['machineAccountsApi'] { return this.createApiProxy('machineAccounts') }
 }
 
 export function loadApiLog(fileOrDirPath: string): ApiLogEntry[] {

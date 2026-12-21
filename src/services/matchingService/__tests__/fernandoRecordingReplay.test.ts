@@ -1,6 +1,6 @@
 import * as fs from 'fs'
 import * as path from 'path'
-import { recordingChainDir } from '../../../data/recordingPaths'
+import { recordingScenarioDir } from '../../../data/recordingPaths'
 import {
     buildFernandoStep10MatchingSnapshot,
     isFernandoRecordingAvailable,
@@ -9,7 +9,7 @@ import { loadMatchingResultsRecording } from '../../../services/recordingService
 import type { MatchingResultsSnapshot } from '../../recordingService/matchingResultsSnapshot'
 
 const CHAIN_REF = 'company12926-poc/fernando'
-const MATCHING_RESULTS_PATH = path.join(recordingChainDir(CHAIN_REF), 'reports', 'matching-results.json')
+const MATCHING_RESULTS_PATH = path.join(recordingScenarioDir(CHAIN_REF), 'reports', 'matching-results.json')
 
 type DeferredMatches = MatchingResultsSnapshot['deferredMatches']
 

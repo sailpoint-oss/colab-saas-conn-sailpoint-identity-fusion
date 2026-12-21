@@ -1,6 +1,6 @@
 import type { Mocked } from 'vitest'
 import { FusionService } from '../fusionService'
-import { AggregationTracker } from '../aggregationTracker'
+import { AggregationTracker } from '../../../model/aggregationTracker'
 import { MatchOutcomeDispatcher } from '../../matchingService/matchOutcomeDispatcher'
 import { LogService } from '../../logService'
 import { IdentityService } from '../../identityService'
@@ -33,13 +33,18 @@ export function seedRunInventory(run: FusionRun, accounts: Map<string, Account>)
     }
 }
 
+type MockedSourceService = Mocked<SourceService> & {
+    readonly managedAccountsById: Map<string, Account>
+    readonly managedAccountsByIdentityId: Map<string, Set<string>>
+}
+
 export interface FusionServiceTestContext {
     FUSION_SOURCE_ID: string
     fusionService: FusionService
     run: FusionRun
     mockLog: Mocked<LogService>
     mockIdentities: Mocked<IdentityService>
-    mockSources: Mocked<SourceService>
+    mockSources: MockedSourceService
     mockForms: Mocked<FormService>
     mockMappingService: Mocked<MappingService>
     mockDefinitionService: Mocked<DefinitionService>
@@ -71,7 +76,7 @@ export function createFusionServiceTestContext(): FusionServiceTestContext {
     const mockLog = new LogService({ spConnDebugLoggingEnabled: false }) as Mocked<LogService>
     run.log = mockLog
     const mockClient = {} as any
-    const mockSources = new SourceService(mockConfig, mockLog, mockClient, run) as Mocked<SourceService>
+    const mockSources = new SourceService(mockConfig, mockLog, mockClient, run) as MockedSourceService
     ;(mockSources as any).fusionSourceIdValue = FUSION_SOURCE_ID
     Object.defineProperty(mockSources, 'fusionSourceId', {
         get: vi.fn(() => FUSION_SOURCE_ID),
@@ -158,7 +163,6 @@ export function createFusionServiceTestContext(): FusionServiceTestContext {
             log: fusionService.log,
             run: fusionService.run,
             matchingService: fusionService.matchingService,
-            correlationManager: fusionService.correlationManager,
             definitionService: mockDefinitionService,
             mappingService: mockMappingService,
             accountAssembly: fusionService.accountAssembly,

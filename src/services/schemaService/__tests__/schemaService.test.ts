@@ -277,14 +277,15 @@ describe('SchemaService', () => {
             await schemaService.setFusionAccountSchema({
                 displayAttribute: 'name',
                 identityAttribute: 'id',
+                groupAttribute: '',
                 attributes: [
-                    { name: 'id', type: 'string', required: true },
-                    { name: 'name', type: 'string', required: true },
-                    { name: 'department', type: 'string', multi: false },
-                    { name: 'employeeId', type: 'string', multi: false, required: true },
-                    { name: 'employeeNumber', type: 'int', multi: false },
-                    { name: 'active', type: 'boolean', multi: false },
-                    { name: 'reviews', type: 'string', multi: true },
+                    { name: 'id', type: 'string', required: true, description: '' },
+                    { name: 'name', type: 'string', required: true, description: '' },
+                    { name: 'department', type: 'string', multi: false, description: '' },
+                    { name: 'employeeId', type: 'string', multi: false, required: true, description: '' },
+                    { name: 'employeeNumber', type: 'int', multi: false, description: '' },
+                    { name: 'active', type: 'boolean', multi: false, description: '' },
+                    { name: 'reviews', type: 'string', multi: true, description: '' },
                 ],
             })
         })
@@ -483,9 +484,10 @@ describe('SchemaService', () => {
             await schemaService.setFusionAccountSchema({
                 displayAttribute: 'name',
                 identityAttribute: 'id',
+                groupAttribute: '',
                 attributes: [
-                    { name: 'LastName', type: 'string', multi: false },
-                    { name: 'lastname', type: 'string', multi: false },
+                    { name: 'LastName', type: 'string', multi: false, description: '' },
+                    { name: 'lastname', type: 'string', multi: false, description: '' },
                 ],
             })
 
@@ -499,9 +501,10 @@ describe('SchemaService', () => {
             await schemaService.setFusionAccountSchema({
                 displayAttribute: 'name',
                 identityAttribute: 'id',
+                groupAttribute: '',
                 attributes: [
-                    { name: 'LastName', type: 'string', multi: false },
-                    { name: 'lastname', type: 'string', multi: false },
+                    { name: 'LastName', type: 'string', multi: false, description: '' },
+                    { name: 'lastname', type: 'string', multi: false, description: '' },
                 ],
             })
 

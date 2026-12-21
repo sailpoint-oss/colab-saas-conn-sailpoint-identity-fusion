@@ -1,6 +1,7 @@
+import type { AccountV2025 as Account } from 'sailpoint-api-client'
 import { createFusionServiceTestContext, type FusionServiceTestContext } from './fusionService.testFixtures'
 import { FusionAccount } from '../../../model/account'
-import { AggregationTracker } from '../aggregationTracker'
+import { AggregationTracker } from '../../../model/aggregationTracker'
 import { FusionConfig, SourceType } from '../../../model/config'
 import { FusionRun } from '../../../model/fusionRun'
 import { FusionService } from '../fusionService'
@@ -234,7 +235,7 @@ describe('FusionService — report', () => {
                 recording: { mode: 'record' as const, chainName: 'test-chain', store: 'ndjson' as const },
                 fusionFormAttributes: [],
                 baseurl: 'https://example.identitynow.com',
-            } as FusionConfig
+            } as unknown as FusionConfig
             const localRun = new FusionRun(undefined, recordConfig)
             localRun.log = ctx.mockLog
             localRun.sourcesByName.set('HR', {

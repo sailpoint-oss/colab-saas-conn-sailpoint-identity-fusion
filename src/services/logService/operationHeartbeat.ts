@@ -1,4 +1,5 @@
 import { QueuedItemInfo, QueueStats } from '../clientService/types'
+import { formatDetailSuffix, formatMb } from './helpers'
 import { LogService, PhaseTimer } from './logService'
 import {
     EventCounters,
@@ -42,20 +43,6 @@ export type StatusLineBaselines = {
     previousFetchPopulationDone?: Partial<Record<FetchPopulation, number>>
     previousCpu?: NodeJS.CpuUsage
     previousCpuAt?: number
-}
-
-function formatMb(bytes: number): string {
-    return (bytes / 1024 / 1024).toFixed(2)
-}
-
-function formatDetailSuffix(detail?: Record<string, unknown>): string {
-    if (!detail || Object.keys(detail).length === 0) return ''
-    return (
-        ' ' +
-        Object.entries(detail)
-            .map(([k, v]) => `${k}=${v}`)
-            .join(' ')
-    )
 }
 
 export function formatPhaseEndDetailSuffix(detail?: Record<string, unknown>): string {

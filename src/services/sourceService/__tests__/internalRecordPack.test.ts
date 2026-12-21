@@ -87,7 +87,6 @@ describe('Internal Record configuration pack', () => {
                 {
                     fileName: 'one.csv',
                     sourceName: 'Sample Records',
-                    includeRecordAccountsInMatch: false,
                     accountJmespathFilter: '',
                     accountIdField: 'id',
                     accountNameField: 'name',
@@ -99,7 +98,6 @@ describe('Internal Record configuration pack', () => {
                 {
                     fileName: 'two.csv',
                     sourceName: 'Sample Records',
-                    includeRecordAccountsInMatch: false,
                     accountJmespathFilter: '',
                     accountIdField: 'id',
                     accountNameField: 'name',
@@ -127,7 +125,6 @@ describe('Internal Record configuration pack', () => {
             {
                 fileName: 'Sample Records.csv',
                 sourceName: 'Sample Records',
-                includeRecordAccountsInMatch: false,
                 accountJmespathFilter: '',
                 accountIdField: 'id',
                 accountNameField: 'name',
@@ -153,7 +150,6 @@ describe('Internal Record configuration pack', () => {
                 {
                     fileName: 'Sample Records.csv',
                     sourceName: 'Sample Records',
-                    includeRecordAccountsInMatch: false,
                     accountJmespathFilter: 'accounts[?',
                     accountIdField: 'id',
                     accountNameField: 'department',

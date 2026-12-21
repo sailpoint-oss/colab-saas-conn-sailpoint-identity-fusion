@@ -54,7 +54,7 @@ describe('accountEnable', () => {
 
     it('enables a fusion account with REFRESH and without global pre-process', async () => {
         const registry = createRegistry()
-        registry.fusion.getISCAccount.mockResolvedValue({ id: 'isc-enabled' })
+        ;(registry.fusion.getISCAccount as Mock).mockResolvedValue({ id: 'isc-enabled' })
         const fusionAccount = { managedKey: 'fusion-1', enable: vi.fn() }
         ;(rebuildFusionAccount as Mock).mockResolvedValue(fusionAccount)
 

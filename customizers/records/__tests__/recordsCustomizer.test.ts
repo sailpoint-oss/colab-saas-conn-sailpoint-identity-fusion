@@ -31,10 +31,23 @@ describe('Records Customizer hook', () => {
         expect(located.customizerIndicesDir).toBeUndefined()
         expect(resolveInternalRecordsDir(path.join(base, 'dist'))).toBe(manifestDir)
 
-        const customizerInstance = await connectorCustomizer()
-        const live = await customizerInstance._exec('before:std:account:list', {} as any, { filter: 'test' })
-        expect(live.filter).toBe('test')
-        expect(live.customizerIndicesDir).toBeUndefined()
+        const customizerInstance = await connectorCustomizer(path.join(base, 'dist'))
+        const hooks = [
+            'before:std:test-connection',
+            'before:std:account:list',
+            'before:std:account:read',
+            'before:std:account:create',
+            'before:std:account:update',
+            'before:std:account:enable',
+            'before:std:account:disable',
+            'before:std:entitlement:list',
+        ]
+        for (const hook of hooks) {
+            const live = await customizerInstance._exec(hook, {} as any, { filter: 'test' })
+            expect(live.filter).toBe('test')
+            expect(live.customizerInternalRecordsDir).toBe(manifestDir)
+            expect(live.customizerIndicesDir).toBeUndefined()
+        }
     })
 
     it('Package without Internal Record artifacts remains valid', async () => {
@@ -45,10 +58,23 @@ describe('Records Customizer hook', () => {
         expect(located.customizerInternalRecordsDir).toBeUndefined()
         expect(located.customizerIndicesDir).toBeUndefined()
 
-        const customizerInstance = await connectorCustomizer()
-        const live = await customizerInstance._exec('before:std:account:list', {} as any, { filter: 'test' })
-        expect(live.filter).toBe('test')
-        expect(live.customizerIndicesDir).toBeUndefined()
+        const customizerInstance = await connectorCustomizer(bare)
+        const hooks = [
+            'before:std:test-connection',
+            'before:std:account:list',
+            'before:std:account:read',
+            'before:std:account:create',
+            'before:std:account:update',
+            'before:std:account:enable',
+            'before:std:account:disable',
+            'before:std:entitlement:list',
+        ]
+        for (const hook of hooks) {
+            const live = await customizerInstance._exec(hook, {} as any, { filter: 'test' })
+            expect(live.filter).toBe('test')
+            expect(live.customizerInternalRecordsDir).toBeUndefined()
+            expect(live.customizerIndicesDir).toBeUndefined()
+        }
     })
 
     it('resolveDataDir prioritizes existing data directory', () => {

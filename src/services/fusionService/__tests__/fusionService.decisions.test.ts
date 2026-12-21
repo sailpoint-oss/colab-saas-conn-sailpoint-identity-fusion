@@ -318,8 +318,9 @@ describe('FusionService — decisions', () => {
             ctx.run.sourcesByName.set('Record Source', {
                 id: 'src-record-src',
                 name: 'Record Source',
-                sourceType: 'record',
-                config: {},
+                isManaged: true,
+                sourceType: SourceType.Record,
+                config: { name: 'Record Source' },
             })
             ctx.mockMappingService.mapAttributes.mockImplementation((account) => account)
             ctx.mockDefinitionService.refreshNormalAttributes.mockResolvedValue()
@@ -489,7 +490,7 @@ describe('FusionService — decisions', () => {
                 if (id === targetIdentityId) return existingIdentity
                 return undefined
             })
-            ctx.mockIdentities.fetchIdentityById.mockImplementation(async (id?: string) => {
+            ctx.mockIdentities.fetchIdentityById.mockImplementation(async (id: string) => {
                 if (id === reviewerId) {
                     return {
                         id: reviewerId,
@@ -498,7 +499,7 @@ describe('FusionService — decisions', () => {
                     } as IdentityDocument
                 }
                 if (id === targetIdentityId) return existingIdentity
-                return undefined
+                return undefined as unknown as IdentityDocument
             })
             ctx.mockIdentities.correlateAccounts.mockResolvedValue(true)
             vi.spyOn(ctx.mockSources, 'getSourceConfig').mockReturnValue({
@@ -606,6 +607,7 @@ describe('FusionService — decisions', () => {
                 isManaged: true,
                 sourceType: SourceType.Orphan,
                 config: {
+                    name: 'Machines',
                     orphanProcessingMode: OrphanProcessingMode.Ownership,
                     correlationMode: 'correlate',
                     disableNonMatchingAccounts,
@@ -678,7 +680,11 @@ describe('FusionService — decisions', () => {
                 name: 'Orphans',
                 isManaged: true,
                 sourceType: SourceType.Orphan,
-                config: { orphanProcessingMode: OrphanProcessingMode.Assignment, correlationMode: 'correlate' },
+                config: {
+                    name: 'Orphans',
+                    orphanProcessingMode: OrphanProcessingMode.Assignment,
+                    correlationMode: 'correlate',
+                },
             })
             const setOwner = vi.spyOn(ctx.mockSources, 'setMachineAccountOwnerIdentity').mockResolvedValue(undefined)
             ctx.mockIdentities.correlateAccounts.mockResolvedValue(true)

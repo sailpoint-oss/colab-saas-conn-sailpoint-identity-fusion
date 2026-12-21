@@ -21,7 +21,7 @@ describe('reviewerAvailability', () => {
             name: 'Source A',
             isManaged: true,
             sourceType: SourceType.Authoritative,
-            config: {},
+            config: { name: 'Source A' },
         }
     }
 

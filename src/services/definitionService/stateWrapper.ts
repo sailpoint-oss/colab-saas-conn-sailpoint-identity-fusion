@@ -2,6 +2,7 @@ import { ConnectorError, ConnectorErrorType } from '@sailpoint/connector-sdk'
 import { InMemoryLockService } from '../lockService'
 import { ServiceRegistry } from '../serviceRegistry'
 import { bootstrapLog } from '../logService/bootstrapLog'
+import { isPlainObject } from '../../utils/safeRead'
 
 function logDetail(data: Record<string, unknown>): void {
     try {
@@ -33,10 +34,6 @@ function logError(message: string): void {
 
 /** One attribute counter, or one number per base value. */
 export type AttributeCounterState = number | Record<string, number>
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-    return value !== null && typeof value === 'object' && !Array.isArray(value)
-}
 
 function copyIncomingCounter(value: unknown): AttributeCounterState | undefined {
     if (typeof value === 'number') return value

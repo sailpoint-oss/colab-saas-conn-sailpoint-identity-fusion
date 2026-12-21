@@ -55,7 +55,10 @@ describe('deferred matching end-to-end (real MatchingService)', () => {
             sourceType: SourceType.Authoritative,
             config: { deferredMatching: true },
         } as any)
-        run.reviewersBySourceId.set(SOURCE_ID, new Set(['reviewer-id']))
+        run.reviewersBySourceId.set(
+            SOURCE_ID,
+            new Set([FusionAccount.fromIdentity({ id: 'reviewer-id', name: 'Reviewer', attributes: {} } as any)])
+        )
 
         const matchingService = new MatchingService(config, log, run)
         const mappingService = { mapAttributes: vi.fn((account) => account) } as any
@@ -79,7 +82,6 @@ describe('deferred matching end-to-end (real MatchingService)', () => {
             log,
             config,
             commandType: StandardCommand.StdAccountList,
-            getTracker: () => tracker,
         })
 
         run.analysisRecorder = new ManagedAccountAnalysisRecorder({
@@ -262,7 +264,7 @@ describe('deferred matching end-to-end (real MatchingService)', () => {
                 if (candidate === persisted) continue
                 fusionAccount.layers.addFusionMatch({
                     identityId: '',
-                    identityName: candidate.name ?? 'peer',
+                    identityName: 'name' in candidate ? (candidate.name ?? 'peer') : 'peer',
                     candidateType: 'deferred',
                     fusionIdentity: candidate,
                     scores: [{ attribute: 'lastName', algorithm: 'jaro-winkler', score: 90, isMatch: true }],

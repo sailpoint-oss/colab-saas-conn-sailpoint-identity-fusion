@@ -7,7 +7,7 @@ import { PhaseTimer } from './logService'
 import { mkdir, writeFile } from 'fs/promises'
 import * as path from 'path'
 import type { FusionService } from './fusionService'
-import { AggregationTracker as _AggregationTracker } from './fusionService/aggregationTracker'
+import type { AggregationTracker } from '../model/aggregationTracker'
 import { promiseAllBatched } from './fusionService/collections'
 import { resolveManagedAccountIscIdForReport } from './fusionService/reportAccountResolver'
 import type { AggregationStats, FusionReport, FusionReportDecision, FusionReportStats } from './fusionService/types'
@@ -636,7 +636,7 @@ export class ReportService {
         }
     }
 
-    private requireTracker(): _AggregationTracker {
+    private requireTracker(): AggregationTracker {
         const tracker = this.run.getTracker()
         assert(tracker, 'AggregationTracker has not been set on FusionRun')
         return tracker

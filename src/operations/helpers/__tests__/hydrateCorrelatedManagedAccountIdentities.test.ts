@@ -22,7 +22,7 @@ describe('hydrateCorrelatedManagedAccountIdentities', () => {
     function buildOrphanManagedAccount(id: string, identityId?: string) {
         return {
             id,
-            identityId,
+            ...(identityId !== undefined ? { identityId } : {}),
             uncorrelated: false,
             sourceId: id.split('::')[0],
             nativeIdentity: id.split('::')[1],
@@ -41,11 +41,12 @@ describe('hydrateCorrelatedManagedAccountIdentities', () => {
 
     it('skips uncorrelated managed accounts even when they have an identityId', async () => {
         const hydrate = vi.fn().mockResolvedValue(undefined)
+        const managedAccounts = [
+            { id: 'src-a::a1', identityId: 'id-1', uncorrelated: true },
+            { id: 'src-a::a2', identityId: 'id-2', uncorrelated: undefined },
+        ]
         const result = await hydrateCorrelatedManagedAccountIdentities({
-            managedAccounts: [
-                { id: 'src-a::a1', identityId: 'id-1', uncorrelated: true },
-                { id: 'src-a::a2', identityId: 'id-2', uncorrelated: undefined },
-            ],
+            managedAccounts,
             hydrateMissingIdentitiesById: hydrate,
         })
         expect(hydrate).not.toHaveBeenCalled()
@@ -54,13 +55,14 @@ describe('hydrateCorrelatedManagedAccountIdentities', () => {
 
     it('hydrates once per distinct identityId from orphan correlated accounts only', async () => {
         const hydrate = vi.fn().mockResolvedValue(undefined)
+        const managedAccounts = [
+            buildOrphanManagedAccount('src-a::a1', 'id-1'),
+            buildOrphanManagedAccount('src-a::a2', 'id-1'),
+            buildOrphanManagedAccount('src-a::a3', 'id-2'),
+            { id: 'src-a::skip', identityId: 'id-3', uncorrelated: true },
+        ]
         const result = await hydrateCorrelatedManagedAccountIdentities({
-            managedAccounts: [
-                buildOrphanManagedAccount('src-a::a1', 'id-1'),
-                buildOrphanManagedAccount('src-a::a2', 'id-1'),
-                buildOrphanManagedAccount('src-a::a3', 'id-2'),
-                { id: 'src-a::skip', identityId: 'id-3', uncorrelated: true },
-            ],
+            managedAccounts,
             hydrateMissingIdentitiesById: hydrate,
         })
         expect(hydrate).toHaveBeenCalledTimes(1)

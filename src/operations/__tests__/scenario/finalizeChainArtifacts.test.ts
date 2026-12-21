@@ -3,8 +3,8 @@ import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
 
-const require = createRequire(import.meta.url)
-const { buildScenario } = require('../../../../scripts/finalize-chain-artifacts.cjs')
+const cjsRequire = createRequire(__filename)
+const { buildScenario } = cjsRequire('../../../../scripts/finalize-chain-artifacts.cjs')
 
 describe('finalize-chain-artifacts', () => {
     it('preserves existing scenario config when rebuilding', () => {

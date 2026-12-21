@@ -204,7 +204,7 @@ describe('fusionReportHelpers', () => {
         const urlContext = {
             identity: vi.fn(() => 'identity-url'),
             accountManagement: vi.fn(() => 'account-url'),
-        } as UrlContext
+        } as unknown as UrlContext
 
         it('uses fusion account name when match identityName is a composite managed key', () => {
             const anchor = {

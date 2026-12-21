@@ -3,7 +3,7 @@ import { ScenarioRunner, registerStepFn } from './framework/ScenarioRunner'
 import { buildReplayContext, collectOutputs } from './harness/ReplayAdapter'
 import { accountList } from '../../../operations/accountList'
 import { MockRegistry } from './framework/ChainContext'
-import { recordingChainDir } from '../../../data/recordingPaths'
+import { recordingScenarioDir } from '../../../data/recordingPaths'
 
 const exploreChain = process.env.EXPLORE_RECORDING_CHAIN?.trim()
 const baseurl = process.env.BASEURL
@@ -24,7 +24,7 @@ describe.skipIf(!exploreChain)('Run and Inspect Step-1 Output', () => {
     })
 
     it(`runs step-1 and prints output for chain: ${exploreChain}`, async () => {
-        const scenarioPath = path.join(recordingChainDir(exploreChain!, baseurl), 'scenario.json')
+        const scenarioPath = path.join(recordingScenarioDir(exploreChain!, baseurl), 'scenario.json')
         const runner = new ScenarioRunner(scenarioPath)
         const result = await runner.executeStep('step-1')
 

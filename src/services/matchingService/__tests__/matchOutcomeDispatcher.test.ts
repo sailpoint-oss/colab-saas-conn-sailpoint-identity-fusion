@@ -6,7 +6,8 @@ import { FusionRun } from '../../../model/fusionRun'
 import { AggregationTracker } from '../../../model/aggregationTracker'
 import { AccountAssembly } from '../../accountAssembly'
 import { MatchingService } from '../matchingService'
-import { MatchCandidateType } from '../types'
+import { MatchCandidateType, ScoreReport } from '../types'
+import { MatchCandidateRecord } from '../../../model/matchCandidateRecord'
 import { MatchOutcomeDispatcher, MatchSweepMode } from '../matchOutcomeDispatcher'
 import { createAutomaticMergeDecision } from '../../formService/helpers'
 import type { SourceInfo } from '../../sourceService'
@@ -15,14 +16,20 @@ describe('MatchOutcomeDispatcher', () => {
     const SOURCE_ID = 'source-a-id'
     const SOURCE_NAME = 'Source A'
 
-    function sourceInfo(overrides: Partial<SourceInfo> = {}): SourceInfo {
+    function sourceInfo(
+        overrides: Omit<Partial<SourceInfo>, 'config'> & { config?: Partial<SourceInfo['config']> } = {}
+    ): SourceInfo {
+        const { config: configOverrides, ...rest } = overrides
         return {
             id: SOURCE_ID,
             name: SOURCE_NAME,
             isManaged: true,
             sourceType: SourceType.Authoritative,
-            config: {},
-            ...overrides,
+            ...rest,
+            config: {
+                name: rest.name ?? SOURCE_NAME,
+                ...configOverrides,
+            },
         }
     }
 
@@ -130,7 +137,7 @@ describe('MatchOutcomeDispatcher', () => {
         return {
             identityId: 'identity-1',
             identityName: 'Identity One',
-            candidateType: 'identity',
+            candidateType: MatchCandidateType.Identity,
             scores:
                 scores.length > 0
                     ? scores
@@ -142,7 +149,7 @@ describe('MatchOutcomeDispatcher', () => {
         return {
             identityId: '',
             identityName: 'Current operation non-match',
-            candidateType: 'deferred',
+            candidateType: MatchCandidateType.Deferred,
             scores:
                 scores.length > 0
                     ? scores
@@ -188,7 +195,7 @@ describe('MatchOutcomeDispatcher', () => {
                     fusionAccount.layers.addFusionMatch({
                         identityId: 'identity-1',
                         identityName: 'Identity One',
-                        candidateType: 'identity',
+                        candidateType: MatchCandidateType.Identity,
                         scores: [{ attribute: 'Combined score', algorithm: 'weighted-mean', score: 85, isMatch: true }],
                     })
                 }
@@ -278,7 +285,7 @@ describe('MatchOutcomeDispatcher', () => {
             run.registerFusionAccount(corpusIdentity)
 
             vi.spyOn(matchingService, 'getCandidates').mockReturnValue(new Set())
-            const identityPools: FusionAccount[][] = []
+            const identityPools: Array<Array<MatchCandidateRecord | FusionAccount>> = []
             vi.spyOn(matchingService, 'scoreFusionAccount').mockImplementation(
                 async (_account, pool, candidateType) => {
                     if (candidateType === MatchCandidateType.Identity) {
@@ -308,7 +315,7 @@ describe('MatchOutcomeDispatcher', () => {
             }
 
             vi.spyOn(matchingService, 'getCandidates').mockReturnValue(new Set([candidateOne, candidateTwo]))
-            const identityPools: FusionAccount[][] = []
+            const identityPools: Array<Array<MatchCandidateRecord | FusionAccount>> = []
             vi.spyOn(matchingService, 'scoreFusionAccount').mockImplementation(
                 async (_account, pool, candidateType) => {
                     if (candidateType === MatchCandidateType.Identity) {
@@ -338,7 +345,7 @@ describe('MatchOutcomeDispatcher', () => {
             }
 
             vi.spyOn(matchingService, 'getCandidates').mockReturnValue(undefined)
-            const identityPools: FusionAccount[][] = []
+            const identityPools: Array<Array<MatchCandidateRecord | FusionAccount>> = []
             vi.spyOn(matchingService, 'scoreFusionAccount').mockImplementation(
                 async (_account, pool, candidateType) => {
                     if (candidateType === MatchCandidateType.Identity) {
@@ -370,7 +377,7 @@ describe('MatchOutcomeDispatcher', () => {
             run.markAutoMerged('id-2')
 
             vi.spyOn(matchingService, 'getCandidates').mockReturnValue(undefined)
-            const identityPools: FusionAccount[][] = []
+            const identityPools: Array<Array<MatchCandidateRecord | FusionAccount>> = []
             vi.spyOn(matchingService, 'scoreFusionAccount').mockImplementation(
                 async (_account, pool, candidateType) => {
                     if (candidateType === MatchCandidateType.Identity) {
@@ -478,20 +485,22 @@ describe('MatchOutcomeDispatcher', () => {
             )
 
             // Compared first, but ranks second: form order breaks the score tie on ascending identity id.
-            const exactScores = [{ attribute: 'Combined score', algorithm: 'weighted-mean', score: 100, isMatch: true }]
+            const exactScores: ScoreReport[] = [
+                { attribute: 'Combined score', algorithm: 'weighted-mean', score: 100, isMatch: true },
+            ]
             vi.spyOn(matchingService, 'scoreFusionAccount').mockImplementation(
                 async (fusionAccount, _pool, candidateType) => {
                     if (candidateType === 'identity') {
                         fusionAccount.layers.addFusionMatch({
                             identityId: 'identity-9',
                             identityName: 'Identity Nine',
-                            candidateType: 'identity',
+                            candidateType: MatchCandidateType.Identity,
                             scores: exactScores,
                         })
                         fusionAccount.layers.addFusionMatch({
                             identityId: 'identity-2',
                             identityName: 'Identity Two',
-                            candidateType: 'identity',
+                            candidateType: MatchCandidateType.Identity,
                             scores: exactScores,
                         })
                     }
@@ -553,7 +562,7 @@ describe('MatchOutcomeDispatcher', () => {
                         fusionAccount.layers.addFusionMatch({
                             identityId: 'isc-identity-1',
                             identityName: 'ISC Identity',
-                            candidateType: 'identity',
+                            candidateType: MatchCandidateType.Identity,
                             scores: [
                                 { attribute: 'Combined score', algorithm: 'weighted-mean', score: 90, isMatch: true },
                             ],
@@ -563,7 +572,7 @@ describe('MatchOutcomeDispatcher', () => {
                         fusionAccount.layers.addFusionMatch({
                             identityId: '',
                             identityName: 'Persisted anchor',
-                            candidateType: 'deferred',
+                            candidateType: MatchCandidateType.Deferred,
                             fusionIdentity: anchor,
                             scores: [
                                 { attribute: 'Combined score', algorithm: 'weighted-mean', score: 95, isMatch: true },
@@ -601,7 +610,7 @@ describe('MatchOutcomeDispatcher', () => {
                         fusionAccount.layers.addFusionMatch({
                             identityId: 'identity-1',
                             identityName: 'Identity One',
-                            candidateType: 'identity',
+                            candidateType: MatchCandidateType.Identity,
                             scores: [
                                 { attribute: 'Combined score', algorithm: 'weighted-mean', score: 85, isMatch: true },
                             ],
@@ -645,7 +654,7 @@ describe('MatchOutcomeDispatcher', () => {
                         fusionAccount.layers.addFusionMatch({
                             identityId: 'identity-1',
                             identityName: 'Identity One',
-                            candidateType: 'identity',
+                            candidateType: MatchCandidateType.Identity,
                             scores: [
                                 { attribute: 'Combined score', algorithm: 'weighted-mean', score: 85, isMatch: true },
                             ],
@@ -680,7 +689,7 @@ describe('MatchOutcomeDispatcher', () => {
                         fusionAccount.layers.addFusionMatch({
                             identityId: 'identity-1',
                             identityName: 'Identity One',
-                            candidateType: 'identity',
+                            candidateType: MatchCandidateType.Identity,
                             scores: [
                                 { attribute: 'Combined score', algorithm: 'weighted-mean', score: 85, isMatch: true },
                             ],
@@ -749,7 +758,7 @@ describe('MatchOutcomeDispatcher', () => {
             vi.spyOn(matchingService, 'scoreFusionAccount').mockImplementation(
                 async (fusionAccount, candidates, candidateType) => {
                     if (candidateType === 'identity') return 0
-                    const candidateList = Array.from(candidates)
+                    const candidateList = Array.from(candidates) as FusionAccount[]
                     const hasPriorNonMatch = candidateList.some(
                         (candidate) => candidate.managedAccountId === 'source-a-id::native-first'
                     )
@@ -803,7 +812,7 @@ describe('MatchOutcomeDispatcher', () => {
             vi.spyOn(matchingService, 'scoreFusionAccount').mockImplementation(
                 async (fusionAccount, pool, candidateType) => {
                     if (candidateType !== 'deferred') return 0
-                    const candidateList = Array.from(pool)
+                    const candidateList = Array.from(pool) as FusionAccount[]
                     if (fusionAccount.managedAccountId !== 'source-a-id::nat-b') return candidateList.length
                     for (const candidate of candidateList) {
                         if (run.getDeferredCandidateTier(candidate) === 'finalized') {
@@ -855,7 +864,7 @@ describe('MatchOutcomeDispatcher', () => {
             vi.spyOn(matchingService, 'scoreFusionAccount').mockImplementation(
                 async (fusionAccount, pool, candidateType) => {
                     if (candidateType !== 'deferred') return 0
-                    const candidateList = Array.from(pool)
+                    const candidateList = Array.from(pool) as FusionAccount[]
                     if (fusionAccount.managedAccountId === 'source-a-id::native-second') {
                         const peer = candidateList.find(
                             (candidate) => candidate.managedAccountId === 'source-a-id::native-third'
@@ -944,7 +953,7 @@ describe('MatchOutcomeDispatcher', () => {
                         fusionAccount.layers.addFusionMatch({
                             identityId: 'identity-1',
                             identityName: 'Identity One',
-                            candidateType: 'identity',
+                            candidateType: MatchCandidateType.Identity,
                             scores: [
                                 { attribute: 'Combined score', algorithm: 'weighted-mean', score: 85, isMatch: true },
                             ],
@@ -980,7 +989,7 @@ describe('MatchOutcomeDispatcher', () => {
                         fusionAccount.layers.addFusionMatch({
                             identityId: 'identity-1',
                             identityName: 'Identity One',
-                            candidateType: 'identity',
+                            candidateType: MatchCandidateType.Identity,
                             scores: [
                                 { attribute: 'Combined score', algorithm: 'weighted-mean', score: 85, isMatch: true },
                             ],
@@ -1020,7 +1029,7 @@ describe('MatchOutcomeDispatcher', () => {
                         fusionAccount.layers.addFusionMatch({
                             identityId: 'identity-1',
                             identityName: 'Identity One',
-                            candidateType: 'identity',
+                            candidateType: MatchCandidateType.Identity,
                             scores: [
                                 { attribute: 'Combined score', algorithm: 'weighted-mean', score: 85, isMatch: true },
                             ],
@@ -1060,7 +1069,7 @@ describe('MatchOutcomeDispatcher', () => {
                         fusionAccount.layers.addFusionMatch({
                             identityId: 'identity-1',
                             identityName: 'Identity One',
-                            candidateType: 'identity',
+                            candidateType: MatchCandidateType.Identity,
                             scores: [
                                 { attribute: 'Combined score', algorithm: 'weighted-mean', score: 85, isMatch: true },
                             ],
@@ -1194,7 +1203,7 @@ describe('MatchOutcomeDispatcher', () => {
             expect(run.getFusionAccountByManagedKey('source-a-id::native-1')).toBeUndefined()
         })
 
-        function ownershipSource(config: Record<string, unknown> = {}) {
+        function ownershipSource(config: Partial<SourceInfo['config']> = {}) {
             return sourceInfo({
                 sourceType: SourceType.Orphan,
                 config: { orphanProcessingMode: OrphanProcessingMode.Ownership, ...config },
@@ -1541,7 +1550,7 @@ describe('MatchOutcomeDispatcher', () => {
                         fusionAccount.layers.addFusionMatch({
                             identityId: 'identity-1',
                             identityName: 'Identity One',
-                            candidateType: 'identity',
+                            candidateType: MatchCandidateType.Identity,
                             scores: [
                                 { attribute: 'firstname', algorithm: 'name', score: 100, fusionScore: '100' } as any,
                                 { attribute: 'email', algorithm: 'jaro-winkler', score: 0, skipped: true } as any,
@@ -1753,11 +1762,12 @@ describe('MatchOutcomeDispatcher', () => {
             vi.spyOn(matchingService, 'scoreFusionAccount').mockImplementation(
                 async (fusionAccount, _pool, candidateType) => {
                     if (candidateType === 'identity') {
-                        const identityId = fusionAccount.nativeIdentity === 'native-0' ? 'identity-1' : 'identity-2'
+                        const identityId =
+                            fusionAccount.managedAccountId === `${SOURCE_ID}::native-0` ? 'identity-1' : 'identity-2'
                         fusionAccount.layers.addFusionMatch({
                             identityId,
                             identityName: identityId === 'identity-1' ? 'Identity One' : 'Identity Two',
-                            candidateType: 'identity',
+                            candidateType: MatchCandidateType.Identity,
                             scores: [
                                 { attribute: 'Combined score', algorithm: 'weighted-mean', score: 100, isMatch: true },
                             ],
@@ -1899,7 +1909,7 @@ describe('MatchOutcomeDispatcher', () => {
                 async (_account, candidates, candidateType) => {
                     if (candidateType === 'deferred') {
                         deferredCandidateSources.push(
-                            Array.from(candidates).map((candidate) => candidate.sourceName ?? '')
+                            (Array.from(candidates) as FusionAccount[]).map((candidate) => candidate.sourceName ?? '')
                         )
                     }
                     return Array.from(candidates).length

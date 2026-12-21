@@ -209,12 +209,18 @@ describe('operation heartbeat formatters', () => {
     })
 
     it('formatMatchOutcomesSegment includes total when requested', () => {
-        expect(formatMatchOutcomesSegment({ nonMatch: 58, formsQueued: 30, autoMerged: 4, deferred: 12 })).toBe(
-            'matches(58n/30m/4a/12d)'
-        )
-        expect(formatMatchOutcomesSegment({ nonMatch: 58, formsQueued: 30, autoMerged: 4, deferred: 12 }, true)).toBe(
-            'matches(58n/30m/4a/12d total=104)'
-        )
+        const outcomes = {
+            nonMatch: 58,
+            formsQueued: 30,
+            autoMerged: 4,
+            deferred: 12,
+            decisionNewIdentity: 0,
+            decisionMerge: 0,
+            decisionNoMatch: 0,
+            decisionAutoMerge: 0,
+        }
+        expect(formatMatchOutcomesSegment(outcomes)).toBe('matches(58n/30m/4a/12d)')
+        expect(formatMatchOutcomesSegment(outcomes, true)).toBe('matches(58n/30m/4a/12d total=104)')
     })
 
     it('formatFormOutcomesSegment renders forms count with instances in parentheses', () => {
@@ -462,6 +468,10 @@ describe('operation heartbeat formatters', () => {
             autoMerged: 0,
             formsQueued: 0,
             newIdentityAssignment: 0,
+            decisionNewIdentity: 0,
+            decisionMerge: 0,
+            decisionNoMatch: 0,
+            decisionAutoMerge: 0,
             recordUniqueRegistered: 0,
             emailSent: 0,
         }
@@ -493,6 +503,10 @@ describe('operation heartbeat formatters', () => {
             autoMerged: 0,
             formsQueued: 0,
             newIdentityAssignment: 0,
+            decisionNewIdentity: 0,
+            decisionMerge: 0,
+            decisionNoMatch: 0,
+            decisionAutoMerge: 0,
             recordUniqueRegistered: 0,
             emailSent: 3,
         }
@@ -522,6 +536,10 @@ describe('operation heartbeat formatters', () => {
             autoMerged: 4,
             formsQueued: 2,
             newIdentityAssignment: 1,
+            decisionNewIdentity: 0,
+            decisionMerge: 0,
+            decisionNoMatch: 0,
+            decisionAutoMerge: 0,
             recordUniqueRegistered: 0,
             emailSent: 0,
         }
@@ -990,6 +1008,10 @@ describe('OperationHeartbeat timing', () => {
                 autoMerged: 0,
                 formsQueued: 0,
                 newIdentityAssignment: 0,
+                decisionNewIdentity: 0,
+                decisionMerge: 0,
+                decisionNoMatch: 0,
+                decisionAutoMerge: 0,
                 recordUniqueRegistered: 0,
                 emailSent: 0,
             },

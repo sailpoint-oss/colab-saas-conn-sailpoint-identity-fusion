@@ -117,7 +117,7 @@ describe('accountRead', () => {
     it('re-throws a ConnectorError when encountered', async () => {
         const registry = createRegistry()
         const error = new ConnectorError('Custom error', ConnectorErrorType.NotFound)
-        registry.sources.fetchAllSources.mockRejectedValue(error)
+        ;(registry.sources.fetchAllSources as Mock).mockRejectedValue(error)
 
         await expect(
             accountRead(registry, { identity: 'fusion-1', schema: { attributes: [] } } as any)
@@ -128,7 +128,7 @@ describe('accountRead', () => {
     it('crashes via log.crash when a non-ConnectorError is encountered', async () => {
         const registry = createRegistry()
         const error = new Error('Unexpected error')
-        registry.sources.fetchAllSources.mockRejectedValue(error)
+        ;(registry.sources.fetchAllSources as Mock).mockRejectedValue(error)
 
         await accountRead(registry, { identity: 'fusion-1', schema: { attributes: [] } } as any)
         expect(registry.log.crash).toHaveBeenCalledWith('Failed to read account fusion-1', error)

@@ -67,8 +67,6 @@ When External Settings fields are unset, env vars on the proxy host can enable r
 | `RECORD_CHAIN_NAME` | Deprecated alias for scenario name |
 | `VERBOSE_RECORDING` | Extra recording diagnostics |
 
-Legacy `record-chain.js` and `replay-chain.js` scripts remain as deprecated wrappers that forward to the scenario scripts above.
-
 ### Legacy `npm run record` (deprecated)
 
 ```bash

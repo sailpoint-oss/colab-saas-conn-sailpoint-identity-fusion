@@ -1,6 +1,6 @@
 import * as path from 'path'
 import * as fs from 'fs'
-import { recordingChainDir } from '../../../data/recordingPaths'
+import { recordingScenarioDir } from '../../../data/recordingPaths'
 import { refreshScenarioReports } from './harness/refreshRecordingReports'
 import { loadMatchingResultsRecording, isAggregationReportRecording } from '../../../services/recordingService/reportArtifacts'
 
@@ -10,7 +10,7 @@ describe.skipIf(!scenarioName)('refreshRecordingReports CLI', () => {
     it(`refreshes report artifacts: ${scenarioName}`, async () => {
         await refreshScenarioReports(scenarioName!)
 
-        const dir = recordingChainDir(scenarioName!)
+        const dir = recordingScenarioDir(scenarioName!)
         const matchingPath = path.join(dir, 'reports', 'matching-results.json')
         const aggregationPath = path.join(dir, 'reports', 'aggregation.json')
         const manifestPath = path.join(dir, 'manifest.json')

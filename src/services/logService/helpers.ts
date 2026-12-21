@@ -121,3 +121,22 @@ export function getCallerInfo(skipFrames: number = 2): { origin: string; isOpera
         return { origin: 'unknown', isOperation: false }
     }
 }
+
+export function formatMb(bytes: number): string {
+    return (bytes / 1024 / 1024).toFixed(2)
+}
+
+export function formatDetailSuffix(detail?: Record<string, unknown>, options?: { quoteSpaces?: boolean }): string {
+    if (!detail || Object.keys(detail).length === 0) return ''
+    const quoteSpaces = options?.quoteSpaces === true
+    return (
+        ' ' +
+        Object.entries(detail)
+            .map(([key, value]) => {
+                if (!quoteSpaces) return `${key}=${value}`
+                const rendered = value === undefined || value === null ? '' : String(value)
+                return rendered.includes(' ') ? `${key}="${rendered}"` : `${key}=${rendered}`
+            })
+            .join(' ')
+    )
+}

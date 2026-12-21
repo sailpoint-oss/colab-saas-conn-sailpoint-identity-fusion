@@ -1,4 +1,7 @@
 import { FusionAttribute } from '../../data/schema'
+import { isPlainObject } from '../../utils/safeRead'
+
+export { isPlainObject }
 
 export function normalizeAccountCompareField(key: string, val: unknown): unknown {
     if (key === FusionAttribute.Statuses && Array.isArray(val)) {
@@ -59,10 +62,6 @@ export function isMidChainAccountListStep(stepId: string): boolean {
     if (!match) return false
     const stepNum = Number(match[1])
     return stepNum !== 1 && stepNum !== 23
-}
-
-export function isPlainObject(val: unknown): val is Record<string, unknown> {
-    return typeof val === 'object' && val !== null && !Array.isArray(val)
 }
 
 export function compareOutputs(

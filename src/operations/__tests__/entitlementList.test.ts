@@ -56,7 +56,7 @@ describe('entitlementList', () => {
 
     it('calls crash for unexpected errors', async () => {
         const registry = createRegistry()
-        registry.entitlements.listStatusEntitlements.mockImplementation(() => {
+        vi.mocked(registry.entitlements.listStatusEntitlements).mockImplementation(() => {
             throw new Error('boom')
         })
 

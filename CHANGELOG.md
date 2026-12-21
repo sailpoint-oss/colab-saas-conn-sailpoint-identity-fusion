@@ -6,6 +6,15 @@ All notable changes to **Identity Fusion NG** — the ISC connector for Map → 
 
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Dates use ISO 8601.
 
+## 2026-12-21 · v2.2.0
+
+### 🐛 Fixes
+
+- **Scoped identity correlation and `Identities` source tracking** — Fusion accounts with no remaining managed contributors now stay correlated and avoid `orphan` status when their linked ISC identity is confirmed in identity scope, and `Identities` is persisted in `sources` only when no managed contributors remain and that identity is in scope.
+- **Foreign-owned managed account relocation on Refresh** — Refresh now removes stale managed account links from declared account keys when a managed account has moved to another Fusion identity, and prevents absorb paths from reclaiming work-queue entries owned by another Fusion identity.
+
+---
+
 ## 2026-12-08 · v2.2.0
 
 ### 🔧 Improvements

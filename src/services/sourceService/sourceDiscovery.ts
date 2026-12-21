@@ -38,6 +38,15 @@ export interface SourceDiscoveryDeps {
     internalRecordsDir?: string
 }
 
+export interface FetchAllSourcesOptions {
+    /**
+     * When `false` and no customizer package directory is attached (for example
+     * `std:account:discover-schema`, which has no SDK customizer hook), skip configured
+     * Internal Record sources instead of failing before Fetch. Defaults to `true`.
+     */
+    requireInternalRecordsPackage?: boolean
+}
+
 /**
  * Resolve configured enabled Record sources with `internal: true` from the packaged
  * Internal Record configuration and manifest. Packaged entries without a matching
@@ -46,10 +55,17 @@ export interface SourceDiscoveryDeps {
 function resolveInternalRecordSources(
     deps: SourceDiscoveryDeps,
     internalConfigs: SourceConfig[],
-    resolvedSources: SourceInfo[]
+    resolvedSources: SourceInfo[],
+    requireInternalRecordsPackage = true
 ): void {
     if (internalConfigs.length === 0) return
     const directory = deps.internalRecordsDir
+    if (!directory && !requireInternalRecordsPackage) {
+        deps.log.debug(
+            `Skipping ${internalConfigs.length} Internal Record source(s) because no customizer package directory is attached for this operation`
+        )
+        return
+    }
     const configuration = directory ? loadPackagedInternalRecordConfiguration(directory) : undefined
     const manifest = directory ? loadInternalRecordManifest(directory) : undefined
     const entriesByName = new Map((configuration?.sources ?? []).map((entry) => [entry.sourceName, entry]))
@@ -85,7 +101,11 @@ function resolveInternalRecordSources(
 /**
  * Fetch all sources (managed and fusion) and cache them
  */
-export async function fetchAllSources(deps: SourceDiscoveryDeps, requireFusionSource = true): Promise<void> {
+export async function fetchAllSources(
+    deps: SourceDiscoveryDeps,
+    requireFusionSource = true,
+    options?: FetchAllSourcesOptions
+): Promise<void> {
     const { log, client, run, state } = deps
     log.debug('Fetching all sources')
 
@@ -126,7 +146,12 @@ export async function fetchAllSources(deps: SourceDiscoveryDeps, requireFusionSo
         })
     }
 
-    resolveInternalRecordSources(deps, internalConfigs, resolvedSources)
+    resolveInternalRecordSources(
+        deps,
+        internalConfigs,
+        resolvedSources,
+        options?.requireInternalRecordsPackage ?? true
+    )
 
     const fusionSource = apiSources.find(
         (x) => (x.connectorAttributes as BaseConfig).spConnectorInstanceId === state.spConnectorInstanceId

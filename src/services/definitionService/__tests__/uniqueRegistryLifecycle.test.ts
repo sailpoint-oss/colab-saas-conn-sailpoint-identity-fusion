@@ -26,7 +26,7 @@ function service(): DefinitionService {
 }
 
 function account(value: string): FusionAccount {
-    return { managedKey: 'acct-1', attributes: { UID: value } } as FusionAccount
+    return { managedKey: 'acct-1', attributes: { UID: value } } as unknown as FusionAccount
 }
 
 describe('DefinitionService unique registry', () => {

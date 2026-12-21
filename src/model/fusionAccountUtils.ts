@@ -58,11 +58,6 @@ export function resolveIdentityDocumentDisplayName(identity?: IdentityDocument |
     )
 }
 
-/** @deprecated internal alias */
-function identityDisplayNameFromIdentity(identity: IdentityDocument): string | undefined {
-    return resolveIdentityDocumentDisplayName(identity)
-}
-
 /** Account-side display label: account.identity?.name || account.name. */
 function identityDisplayNameFromAccount(account: Account): string | undefined {
     const identityRefName = (account as { identity?: { name?: string } }).identity?.name
@@ -116,7 +111,7 @@ export function buildIdentityInfo(
         const identity = source as IdentityDocument
         id = trimStr(identity.id)
         name = trimStr(identity.name)
-        displayName = identityDisplayNameFromIdentity(identity)
+        displayName = resolveIdentityDocumentDisplayName(identity)
     }
     // Fallback standard bag
     else {

@@ -234,11 +234,11 @@ describe('accountUpdate', () => {
         registry.config.sources = [
             { name: 'HR', correlationMode: 'reverse', correlationAttribute: 'reverseNativeIdentity' },
         ]
-        registry.sources.fusionAccountsByNativeIdentity.set('fusion-1', {
+        registry.sources.fusionAccountsByNativeIdentity!.set('fusion-1', {
             attributes: {
                 reverseNativeIdentity: 'native-before-update',
             },
-        })
+        } as any)
         const fusionAccount = {
             managedKey: 'fusion-1',
             attributes: {

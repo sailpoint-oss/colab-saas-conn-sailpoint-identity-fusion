@@ -12,7 +12,7 @@ import { ApiLogEntry } from '../clientService/recordingApiAdapter'
 import { loadRecordingApiLog } from '../recordingService/recordingStore'
 import { resetRecordingLifecycleForTests } from '../recordingService'
 import { OperationRunContext } from '../logService/operationRunContext'
-import { recordingChainDir } from '../../data/recordingPaths'
+import { recordingScenarioDir } from '../../data/recordingPaths'
 import { FIXTURE_BASEURL } from '../../operations/__tests__/scenario/fixtures/minimalRecordingFixture'
 import { FusionConfig } from '../../model/config'
 
@@ -53,7 +53,7 @@ const minimalPlatformConfig = {
 }
 
 function installTenantScopedReplayChain(chainName: string, baseurl: string, entry: ApiLogEntry): string {
-    const dir = recordingChainDir(chainName, baseurl)
+    const dir = recordingScenarioDir(chainName, baseurl)
     fs.mkdirSync(dir, { recursive: true })
     const apiLogPath = path.join(dir, 'api-log.ndjson')
     fs.writeFileSync(apiLogPath, JSON.stringify(entry) + '\n')
@@ -96,7 +96,7 @@ describe('ServiceRegistry recording wiring', () => {
         expect(config.recording?.mode).toBe('record')
         expect(config.recording?.chainName).toBe('env-only-chain')
 
-        const registry = new ServiceRegistry(config, {}, { send: vi.fn() }, 'testConnection')
+        const registry = new ServiceRegistry(config, {} as any, { send: vi.fn() } as any, 'testConnection')
 
         expect(registry.recording).toBeDefined()
         expect(registry.recording?.getName()).toBe('env-only-chain')
@@ -112,7 +112,7 @@ describe('ServiceRegistry recording wiring', () => {
         process.env.RECORD_CHAIN_NAME = `phase-hook-${Date.now()}`
 
         const config = await safeReadConfig()
-        const registry = new ServiceRegistry(config, {}, { send: vi.fn() }, 'accountList')
+        const registry = new ServiceRegistry(config, {} as any, { send: vi.fn() } as any, 'accountList')
 
         registry.log.bindRunContext(new OperationRunContext())
         registry.log.phaseStart(1, 'Setup')
@@ -143,15 +143,15 @@ describe('ServiceRegistry recording wiring', () => {
         const config = {
             ...minimalPlatformConfig,
             recording: { mode: 'replay' as const, chainName, store: 'ndjson' as const },
-        } as FusionConfig
+        } as unknown as FusionConfig
 
-        const registry = new ServiceRegistry(config, {}, { send: vi.fn() }, 'testConnection')
+        const registry = new ServiceRegistry(config, {} as any, { send: vi.fn() } as any, 'testConnection')
 
         expect(registry.recording).toBeUndefined()
         const adapter = (registry.client as any).adapter
         expect(adapter).toBeInstanceOf(ReplayApiAdapter)
 
-        const result = await registry.client.sourcesApi.listSources({})
+        const result = await (registry.client as any).sourcesApi.listSources({})
         expect(result).toEqual([{ id: 'tenant-scoped-src' }])
 
         fs.rmSync(chainDir, { recursive: true, force: true })
@@ -171,9 +171,9 @@ describe('ServiceRegistry recording wiring', () => {
         const config = {
             ...minimalPlatformConfig,
             recording: { mode: 'replay' as const, scenarioName, store: 'ndjson' as const },
-        } as FusionConfig
+        } as unknown as FusionConfig
 
-        const registry = new ServiceRegistry(config, {}, { send: vi.fn() }, 'testConnection')
+        const registry = new ServiceRegistry(config, {} as any, { send: vi.fn() } as any, 'testConnection')
 
         const adapter = (registry.client as any).adapter
         expect(adapter).toBeInstanceOf(ReplayApiAdapter)
@@ -196,12 +196,12 @@ describe('ServiceRegistry recording wiring', () => {
             externalTargetPassword: 'secret',
             isProxy: true,
             recording: { mode: 'off' as const, store: 'ndjson' as const },
-        } as FusionConfig
+        } as unknown as FusionConfig
 
         // Simulate proxy server re-reading forwarded config via bridgeExternalRecording path
         config.recording = { mode: 'record', chainName: 'prod-baseline', store: 'ndjson' }
 
-        const registry = new ServiceRegistry(config, {}, { send: vi.fn() }, 'accountList')
+        const registry = new ServiceRegistry(config, {} as any, { send: vi.fn() } as any, 'accountList')
 
         expect(registry.recording).toBeDefined()
         expect(registry.recording?.getName()).toBe('prod-baseline')
@@ -222,9 +222,9 @@ describe('ServiceRegistry recording wiring', () => {
             recordingName: 'prod-baseline',
             externalTargetUrl: 'https://proxy.example.com',
             recording: { mode: 'record' as const, chainName: 'prod-baseline', store: 'ndjson' as const },
-        } as FusionConfig
+        } as unknown as FusionConfig
 
-        const registry = new ServiceRegistry(config, {}, { send: vi.fn() }, 'accountList')
+        const registry = new ServiceRegistry(config, {} as any, { send: vi.fn() } as any, 'accountList')
 
         expect(registry.recording).toBeUndefined()
         const adapter = (registry.client as any).adapter

@@ -55,7 +55,7 @@ describe('attributeService dateUtils', () => {
     describe('parse', () => {
         it('should parse ISO string', () => {
             const d = parse('2024-01-15')
-            expect(d.getUTCFullYear()).toBe(2024)
+            expect(d?.getUTCFullYear()).toBe(2024)
         })
 
         it('should return undefined for invalid date', () => {
@@ -65,23 +65,23 @@ describe('attributeService dateUtils', () => {
         it('should parse date with timezone offsets correctly', () => {
             // Z offset
             const d1 = parse('2024-01-15T12:00:00Z', "yyyy-MM-dd'T'HH:mm:ssXXX")
-            expect(d1.getUTCDate()).toBe(15)
-            expect(d1.getUTCHours()).toBe(12)
+            expect(d1?.getUTCDate()).toBe(15)
+            expect(d1?.getUTCHours()).toBe(12)
 
             // Positive offset (+02:00) -> 12:00 local time is 10:00 UTC
             const d2 = parse('2024-01-15T12:00:00+02:00', "yyyy-MM-dd'T'HH:mm:ssXXX")
-            expect(d2.getUTCDate()).toBe(15)
-            expect(d2.getUTCHours()).toBe(10)
+            expect(d2?.getUTCDate()).toBe(15)
+            expect(d2?.getUTCHours()).toBe(10)
 
             // Negative offset (-0500) -> 12:00 local time is 17:00 UTC
             const d3 = parse('2024-01-15T12:00:00-0500', "yyyy-MM-dd'T'HH:mm:ssXX")
-            expect(d3.getUTCDate()).toBe(15)
-            expect(d3.getUTCHours()).toBe(17)
+            expect(d3?.getUTCDate()).toBe(15)
+            expect(d3?.getUTCHours()).toBe(17)
 
             // Hours-only offset (+02) -> 12:00 local time is 10:00 UTC
             const d4 = parse('2024-01-15 12:00+02', 'yyyy-MM-dd HH:mmX')
-            expect(d4.getUTCDate()).toBe(15)
-            expect(d4.getUTCHours()).toBe(10)
+            expect(d4?.getUTCDate()).toBe(15)
+            expect(d4?.getUTCHours()).toBe(10)
         })
 
         it('reuses compiled format regex for the same format string', () => {
@@ -96,40 +96,40 @@ describe('attributeService dateUtils', () => {
     describe('addDays', () => {
         it('should add days', () => {
             const result = addDays('2024-01-15', 10)
-            expect(result.getUTCDate()).toBe(25)
+            expect(result?.getUTCDate()).toBe(25)
         })
     })
 
     describe('subDays', () => {
         it('should subtract days', () => {
             const result = subDays('2024-01-25', 10)
-            expect(result.getUTCDate()).toBe(15)
+            expect(result?.getUTCDate()).toBe(15)
         })
     })
 
     describe('addMonths', () => {
         it('should add months', () => {
             const result = addMonths('2024-01-15', 3)
-            expect(result.getUTCMonth()).toBe(3)
+            expect(result?.getUTCMonth()).toBe(3)
         })
     })
 
     describe('addYears', () => {
         it('should add years', () => {
             const result = addYears('2024-01-15', 2)
-            expect(result.getUTCFullYear()).toBe(2026)
+            expect(result?.getUTCFullYear()).toBe(2026)
         })
     })
 
     describe('subMonths / subYears', () => {
         it('should subtract months', () => {
             const result = subMonths('2024-04-15', 2)
-            expect(result.getUTCMonth()).toBe(1)
+            expect(result?.getUTCMonth()).toBe(1)
         })
 
         it('should subtract years', () => {
             const result = subYears('2026-01-15', 2)
-            expect(result.getUTCFullYear()).toBe(2024)
+            expect(result?.getUTCFullYear()).toBe(2024)
         })
     })
 
@@ -156,14 +156,14 @@ describe('attributeService dateUtils', () => {
     describe('startOfDay / endOfDay', () => {
         it('should set start of day', () => {
             const d = startOfDay('2024-01-15T12:30:00')
-            expect(d.getUTCHours()).toBe(0)
-            expect(d.getUTCMinutes()).toBe(0)
+            expect(d?.getUTCHours()).toBe(0)
+            expect(d?.getUTCMinutes()).toBe(0)
         })
 
         it('should set end of day', () => {
             const d = endOfDay('2024-01-15')
-            expect(d.getUTCHours()).toBe(23)
-            expect(d.getUTCMinutes()).toBe(59)
+            expect(d?.getUTCHours()).toBe(23)
+            expect(d?.getUTCMinutes()).toBe(59)
         })
     })
 

@@ -16,6 +16,7 @@ import {
 import { assert } from '../../utils/assert'
 import { readUnknown } from '../../utils/safeRead'
 import { ClientService } from '../clientService'
+import type { IscApiSurface } from '../clientService/iscApiSurface'
 import { LogService } from '../logService'
 import { FusionRun } from '../../model/fusionRun'
 
@@ -52,12 +53,12 @@ export class FormLifecycle {
         this.deps.log.debug(`Fetching forms with name pattern: ${namePattern}`)
 
         const forms = await this.deps.client.call<FormDefinitionResponseV2025>(
-            (api: any, params: any) =>
+            (api: IscApiSurface, params: CustomFormsV2025ApiSearchFormDefinitionsByTenantRequest) =>
                 api.customForms
                     .searchFormDefinitionsByTenant(params)
-                    .then((r: any) => ({ data: r.data?.results ?? [] })),
+                    .then((r) => ({ data: r.data?.results ?? [] })),
             {
-                paginate: { mode: 'sequential', baseParams: requestParameters as any },
+                paginate: { mode: 'sequential', baseParams: requestParameters as Record<string, unknown> },
                 context: 'FormService>findFormDefinitionsByName searchFormDefinitionsByTenant',
             }
         )
@@ -79,12 +80,12 @@ export class FormLifecycle {
         this.deps.log.debug(`Searching for form definition with exact name: ${formName}`)
 
         const forms = await this.deps.client.call<FormDefinitionResponseV2025>(
-            (api: any, params: any) =>
+            (api: IscApiSurface, params: CustomFormsV2025ApiSearchFormDefinitionsByTenantRequest) =>
                 api.customForms
                     .searchFormDefinitionsByTenant(params)
-                    .then((r: any) => ({ data: r.data?.results ?? [] })),
+                    .then((r) => ({ data: r.data?.results ?? [] })),
             {
-                paginate: { mode: 'sequential', baseParams: requestParameters as any },
+                paginate: { mode: 'sequential', baseParams: requestParameters as Record<string, unknown> },
                 context: 'FormService>getFormDefinitionByName searchFormDefinitionsByTenant',
             }
         )
@@ -115,16 +116,17 @@ export class FormLifecycle {
 
         this.deps.log.debug(`Executing form creation through client...`)
         const formInstance = await this.deps.client.call<FormDefinitionResponseV2025>(
-            async (api: any) => {
+            async (api) => {
                 try {
                     this.deps.log.debug(`Calling customFormsApi.createFormDefinition...`)
                     const response = await api.customForms.createFormDefinition(form)
                     this.deps.log.debug(`API call completed, processing response...`)
                     return response.data
-                } catch (error: any) {
+                } catch (error: unknown) {
                     this.deps.log.error(`Error creating form definition: ${error}`)
-                    if (error?.response?.data) {
-                        this.deps.log.error(`API error response: ${JSON.stringify(error.response.data)}`)
+                    const apiErrorData = (error as { response?: { data?: unknown } } | null)?.response?.data
+                    if (apiErrorData) {
+                        this.deps.log.error(`API error response: ${JSON.stringify(apiErrorData)}`)
                     }
                     if (error instanceof Error) {
                         this.deps.log.error(`Error message: ${error.message}`)
@@ -160,7 +162,7 @@ export class FormLifecycle {
 
         this.deps.log.debug(`Patching form definition: ${formDefinitionID}`)
         const updated = await this.deps.client.call<FormDefinitionResponseV2025>(
-            (api: any) => api.customForms.patchFormDefinition(requestParameters).then((r: any) => r.data),
+            (api) => api.customForms.patchFormDefinition(requestParameters).then((r) => r.data),
             { context: `FormService>patchFormDefinition id=${formDefinitionID}` }
         )
         assert(updated, 'Failed to patch form definition')
@@ -180,7 +182,7 @@ export class FormLifecycle {
         }
 
         const formDefinition = await this.deps.client.call<FormDefinitionResponseV2025>(
-            (api: any) => api.customForms.getFormDefinitionByKey(requestParameters).then((r: any) => r.data),
+            (api) => api.customForms.getFormDefinitionByKey(requestParameters).then((r) => r.data),
             { context: `FormService>getFormDefinitionByKey id=${formDefinitionID}` }
         )
         assert(formDefinition, 'Failed to fetch form definition')
@@ -193,7 +195,7 @@ export class FormLifecycle {
      */
     async createFormInstance(
         formDefinitionId: string,
-        formInput: { [key: string]: any },
+        formInput: Record<string, unknown>,
         recipientList: string[],
         sourceId: string,
         expire: string
@@ -229,7 +231,7 @@ export class FormLifecycle {
         }
 
         const response = await this.deps.client.call<FormInstanceResponseV2025>(
-            (api: any) => api.customForms.createFormInstance(requestParameters).then((r: any) => r.data),
+            (api) => api.customForms.createFormInstance(requestParameters).then((r) => r.data),
             { context: `FormService>createFormInstance formDef=${formDefinitionId}` }
         )
         assert(response, 'Failed to create form instance')
@@ -247,7 +249,7 @@ export class FormLifecycle {
 
         this.deps.log.debug(`Deleting form definition: ${formDefinitionId}`)
         await this.deps.client.call<void>(
-            (api: any) => api.customForms.deleteFormDefinition({ formDefinitionID: formDefinitionId }),
+            (api) => api.customForms.deleteFormDefinition({ formDefinitionID: formDefinitionId }).then(() => undefined),
             { context: `FormService>deleteForm id=${formDefinitionId}` }
         )
         this.deps.log.debug(`Form definition deleted successfully: ${formDefinitionId}`)
@@ -262,7 +264,7 @@ export class FormLifecycle {
     ): Promise<FormInstanceResponseV2025[]> {
         if (!formDefinitionId) {
             const allInstances = await this.deps.client.call<FormInstanceResponseV2025[]>(
-                (api: any) => api.customForms.searchFormInstancesByTenant({}).then((r: any) => r.data ?? []),
+                (api) => api.customForms.searchFormInstancesByTenant({}).then((r) => r.data ?? []),
                 { context: 'FormService>searchFormInstancesByTenant formDef=all' }
             )
             return allInstances ?? []
@@ -274,10 +276,12 @@ export class FormLifecycle {
         let lastLoaded = 0
         const allInstances =
             (await this.deps.client.call<FormInstanceResponseV2025>(
-                (api: any, params: any) =>
-                    api.customForms.searchFormInstancesByTenant(params).then((r: any) => ({ data: r.data ?? [] })),
+                (api: IscApiSurface, params: CustomFormsV2025ApiSearchFormInstancesByTenantRequest) =>
+                    api.customForms
+                        .searchFormInstancesByTenant(params)
+                        .then((r) => ({ data: r.data ?? [] })),
                 {
-                    paginate: { mode: 'sequential', baseParams: requestParameters as any },
+                    paginate: { mode: 'sequential', baseParams: requestParameters as Record<string, unknown> },
                     context: `FormService>searchFormInstancesByTenant formDef=${formDefinitionId}`,
                     onPageProgress: (loaded) => {
                         const delta = loaded - lastLoaded
@@ -309,7 +313,7 @@ export class FormLifecycle {
         formInstanceID: string,
         state: FormInstanceResponseV2025StateV2025
     ): Promise<FormInstanceResponseV2025 | undefined> {
-        const body: { [key: string]: any }[] = [
+        const body: Array<Record<string, unknown>> = [
             {
                 op: 'replace',
                 path: '/state',
@@ -319,11 +323,11 @@ export class FormLifecycle {
 
         const requestParameters: CustomFormsV2025ApiPatchFormInstanceRequest = {
             formInstanceID,
-            body,
+            body: body as unknown as CustomFormsV2025ApiPatchFormInstanceRequest['body'],
         }
 
         return await this.deps.client.call<FormInstanceResponseV2025>(
-            (api: any) => api.customForms.patchFormInstance(requestParameters).then((r: any) => r.data),
+            (api) => api.customForms.patchFormInstance(requestParameters).then((r) => r.data),
             { context: `FormService>setFormInstanceState id=${formInstanceID} state=${state}` }
         )
     }

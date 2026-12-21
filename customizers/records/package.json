@@ -1,6 +1,6 @@
 {
     "name": "identity-fusion-records-customizer",
-    "version": "1.0.0",
+    "version": "2.2.0",
     "description": "Records Customizer for Identity Fusion NG",
     "main": "dist/index.js",
     "scripts": {

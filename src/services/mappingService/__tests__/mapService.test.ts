@@ -1,3 +1,4 @@
+import type { Attributes } from '@sailpoint/connector-sdk'
 import { MappingService } from '../mappingService'
 import { FusionRun } from '../../../model/fusionRun'
 import { FusionAccount } from '../../../model/account'
@@ -104,7 +105,7 @@ describe('MappingService selective targets', () => {
                 nativeIdentity: 'native-1',
                 email: 'origin@example.com',
             },
-        ])
+        ] as unknown as Attributes[])
 
         service.mapAttributes(fusionAccount, new FusionRun())
 
@@ -172,7 +173,7 @@ describe('MappingService selective targets', () => {
                 nativeIdentity: 'native-2',
                 jobTitle: 'Manager',
             },
-        ])
+        ] as unknown as Attributes[])
         fusionAccount.attributeBag.current[FusionAttribute.MainAccount] = 'src-1::native-2'
 
         service.mapAttributes(fusionAccount, new FusionRun())
@@ -204,7 +205,7 @@ describe('MappingService selective targets', () => {
                 nativeIdentity: 'native-2',
                 jobTitle: 'Manager',
             },
-        ])
+        ] as unknown as Attributes[])
 
         service.mapAttributes(fusionAccount, new FusionRun())
 
@@ -255,7 +256,7 @@ describe('MappingService selective targets', () => {
                 nativeIdentity: 'native-2',
                 jobTitle: 'Manager',
             },
-        ])
+        ] as unknown as Attributes[])
 
         service.mapAttributes(fusionAccount, new FusionRun())
 
@@ -277,7 +278,7 @@ describe('MappingService selective targets', () => {
                 nativeIdentity: 'native-2',
                 department: 'Second',
             },
-        ])
+        ] as unknown as Attributes[])
 
         service.mapAttributes(fusionAccount, new FusionRun())
 
@@ -300,7 +301,7 @@ describe('MappingService selective targets', () => {
                 nativeIdentity: 'native-2',
                 department: 'Main',
             },
-        ])
+        ] as unknown as Attributes[])
 
         service.mapAttributes(fusionAccount, new FusionRun())
 
@@ -323,7 +324,7 @@ describe('MappingService selective targets', () => {
                 source: { id: 'src-1', name: 'Record Source' },
                 nativeIdentity: 'native-2',
             },
-        ])
+        ] as unknown as Attributes[])
 
         service.mapAttributes(fusionAccount, new FusionRun())
 
@@ -342,7 +343,7 @@ describe('MappingService selective targets', () => {
                 IIQDisabled: true,
                 department: 'HR',
             },
-        ])
+        ] as unknown as Attributes[])
 
         service.mapAttributes(fusionAccount, new FusionRun())
 
@@ -361,7 +362,7 @@ describe('MappingService selective targets', () => {
                 nativeIdentity: 'native-1',
                 department: 'HR',
             },
-        ])
+        ] as unknown as Attributes[])
 
         service.mapAttributes(fusionAccount, new FusionRun())
 
@@ -449,7 +450,7 @@ describe('MappingService selective targets', () => {
                 nativeIdentity: 'native-1',
                 department: 'IT',
             },
-        ])
+        ] as unknown as Attributes[])
 
         service.mapAttributes(fusionAccount, new FusionRun())
 
@@ -499,7 +500,7 @@ describe('MappingService selective targets', () => {
                 emp_id: 'E123',
                 title: 'Should not write',
             },
-        ])
+        ] as unknown as Attributes[])
 
         service.mapAttributes(fusionAccount, new FusionRun(), { onlyTargets: new Set(['employeeId']) })
 
@@ -545,12 +546,12 @@ describe('MappingService vanished snapshot keys', () => {
         return fusionAccount
     }
 
-    function originSnapshot(extra: Record<string, unknown> = {}) {
+    function originSnapshot(extra: Record<string, unknown> = {}): Attributes {
         return {
             source: { id: 'src-1', name: 'Record Source' },
             nativeIdentity: 'native-1',
             ...extra,
-        }
+        } as unknown as Attributes
     }
 
     it('Unique definition value is preserved', () => {
@@ -744,13 +745,13 @@ describe('MappingService vanished snapshot keys', () => {
                 source: { id: 'src-origin', name: 'Origin Source' },
                 nativeIdentity: 'native-1',
             },
-        ])
+        ] as unknown as Attributes[])
         fusionAccount.attributeBag.sources.set('Record Source', [
             {
                 source: { id: 'src-record', name: 'Record Source' },
                 nativeIdentity: 'native-rec',
             },
-        ])
+        ] as unknown as Attributes[])
 
         service.mapAttributes(fusionAccount, new FusionRun())
 
@@ -780,7 +781,7 @@ describe('MappingService vanished snapshot keys', () => {
                 nativeIdentity: 'native-other',
                 department: 'Other',
             },
-        ])
+        ] as unknown as Attributes[])
 
         service.mapAttributes(fusionAccount, new FusionRun())
 
@@ -798,7 +799,7 @@ describe('MappingService vanished snapshot keys', () => {
                 source: { id: 'src-other', name: 'Record Source' },
                 nativeIdentity: 'native-other',
                 department: 'Other',
-            },
+            } as unknown as Attributes,
         ])
 
         service.mapAttributes(fusionAccount, new FusionRun())
@@ -918,12 +919,12 @@ describe('MappingService designated snapshot unavailable', () => {
         FusionAccount.configure(baseConfig)
     })
 
-    function siblingSnapshot(extra: Record<string, unknown> = {}) {
+    function siblingSnapshot(extra: Record<string, unknown> = {}): Attributes {
         return {
             source: { id: 'src-sib', name: 'Sibling Source' },
             nativeIdentity: 'native-sib',
             ...extra,
-        }
+        } as unknown as Attributes
     }
 
     it('Unavailable origin snapshot preserves firstname under Main account merge', () => {
@@ -976,7 +977,7 @@ describe('MappingService designated snapshot unavailable', () => {
                 source: { id: 'src-1', name: 'Record Source' },
                 nativeIdentity: 'native-1',
             },
-        ])
+        ] as unknown as Attributes[])
         fusionAccount.attributeBag.sources.set('Sibling Source', [siblingSnapshot({ givenName: 'Nadia' })])
 
         service.mapAttributes(fusionAccount, new FusionRun())
@@ -1120,13 +1121,13 @@ describe('MappingService prior mapped values', () => {
         return account
     }
 
-    function sibling(extra: Record<string, unknown>) {
+    function sibling(extra: Record<string, unknown>): Attributes {
         return {
             source: { id: 'src-sib', name: 'Sibling Source' },
             nativeIdentity: 'native-sib',
             schema: { id: 'native-sib' },
             ...extra,
-        }
+        } as unknown as Attributes
     }
 
     it('Later map reads an earlier new attribute', () => {
@@ -1215,7 +1216,7 @@ describe('MappingService prior mapped values', () => {
                 schema: { id: 'machine-1' },
                 displayName: 'machine',
             },
-        ])
+        ] as unknown as Attributes[])
 
         service.mapAttributes(fusionAccount, new FusionRun())
 
@@ -1330,7 +1331,7 @@ describe('MappingService prior mapped values', () => {
                 schema: { id: 'native-2' },
                 email: 'later@example.com',
             },
-        ])
+        ] as unknown as Attributes[])
 
         service.mapAttributes(fusionAccount, new FusionRun())
 
@@ -1352,7 +1353,7 @@ describe('MappingService prior mapped values', () => {
                 schema: { id: 'native-2' },
                 jobTitle: 'Manager',
             },
-        ])
+        ] as unknown as Attributes[])
 
         service.mapAttributes(fusionAccount, new FusionRun())
 
@@ -1379,7 +1380,7 @@ describe('MappingService prior mapped values', () => {
                 schema: { id: 'native-2' },
                 email: 'it@example.com',
             },
-        ])
+        ] as unknown as Attributes[])
 
         service.mapAttributes(fusionAccount, new FusionRun())
 

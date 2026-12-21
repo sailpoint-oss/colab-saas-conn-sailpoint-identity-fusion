@@ -69,8 +69,8 @@ describe('schemaService helpers', () => {
     describe('dedupeSchemaAttributesByName', () => {
         it('keeps the first variant on case-insensitive collision', () => {
             const result = dedupeSchemaAttributesByName([
-                { name: 'Username', type: 'string', multi: false },
-                { name: 'username', type: 'string', multi: false },
+                { name: 'Username', type: 'string', multi: false, description: '' },
+                { name: 'username', type: 'string', multi: false, description: '' },
             ])
 
             expect(result).toHaveLength(1)
@@ -79,9 +79,9 @@ describe('schemaService helpers', () => {
 
         it('keeps the first variant when multiple casings collide', () => {
             const result = dedupeSchemaAttributesByName([
-                { name: 'FirstName', type: 'string', multi: false },
-                { name: 'firstname', type: 'string', multi: true },
-                { name: 'FIRSTNAME', type: 'string', multi: false },
+                { name: 'FirstName', type: 'string', multi: false, description: '' },
+                { name: 'firstname', type: 'string', multi: true, description: '' },
+                { name: 'FIRSTNAME', type: 'string', multi: false, description: '' },
             ])
 
             expect(result).toHaveLength(1)
@@ -91,8 +91,8 @@ describe('schemaService helpers', () => {
 
         it('skips blank attribute names', () => {
             const result = dedupeSchemaAttributesByName([
-                { name: '  ', type: 'string', multi: false },
-                { name: 'email', type: 'string', multi: false },
+                { name: '  ', type: 'string', multi: false, description: '' },
+                { name: 'email', type: 'string', multi: false, description: '' },
             ])
 
             expect(result).toHaveLength(1)
@@ -103,8 +103,8 @@ describe('schemaService helpers', () => {
             const debug = vi.fn()
             dedupeSchemaAttributesByName(
                 [
-                    { name: 'LastName', type: 'string', multi: false },
-                    { name: 'lastname', type: 'string', multi: false },
+                    { name: 'LastName', type: 'string', multi: false, description: '' },
+                    { name: 'lastname', type: 'string', multi: false, description: '' },
                 ],
                 { debug }
             )

@@ -250,8 +250,8 @@ describe('FusionRun', () => {
             const run = new FusionRun()
             const a = makeAccount('fusion-a', 'identity-a', 'A')
             const b = makeAccount('fusion-b', 'identity-b', 'B')
-            a.accountIdsSet.add('src::acct-a')
-            b.accountIdsSet.add('src::acct-b')
+            a.collections.accounts.add('src::acct-a')
+            b.collections.accounts.add('src::acct-b')
             run.registerFusionAccount(a)
             run.registerFusionAccount(b)
             expect(run.isManagedAccountForeignOwned('src::acct-a', 'someone-else')).toBe(true)
@@ -363,7 +363,8 @@ describe('FusionRun', () => {
             const analysis = {
                 account: { name: 'acct', sourceName: 'Source A' } as Account,
                 fusionAccount: { name: 'fa', sourceName: 'Source A' } as FusionAccount,
-                sourceType: 'authoritative' as const,
+                sourceInfo: undefined,
+                sourceType: SourceType.Authoritative,
                 hasIdentityCandidateMatches: false,
                 fusionIdentityComparisons: 0,
             }
@@ -378,7 +379,8 @@ describe('FusionRun', () => {
                 run.recordAnalysis({
                     account: {} as Account,
                     fusionAccount: {} as FusionAccount,
-                    sourceType: 'authoritative',
+                    sourceInfo: undefined,
+                    sourceType: SourceType.Authoritative,
                     hasIdentityCandidateMatches: false,
                     fusionIdentityComparisons: 0,
                 })
@@ -414,7 +416,7 @@ describe('FusionRun', () => {
             attributes: { givenName: 'Nadya' },
             identity: { id: 'identity-1', attributes: { biography: 'not needed after claim' } },
             recommendation: { type: 'unused' },
-        } as Account
+        } as unknown as Account
         run.setManagedAccount('src-a::native-1', account)
         run.claimAccount('src-a::native-1')
 
@@ -435,7 +437,7 @@ describe('FusionRun', () => {
             nativeIdentity: 'native-1',
             name: 'Test User',
             attributes: { givenName: 'Nadya' },
-        } as Account
+        } as unknown as Account
         run.setManagedAccount('src-a::native-1', account)
         run.claimAccount('src-a::native-1')
         run.clearManagedAccountState()
@@ -455,7 +457,7 @@ describe('FusionRun', () => {
             nativeIdentity: 'native-1',
             name: 'Test User',
             attributes: { givenName: 'Nadya' },
-        } as Account
+        } as unknown as Account
         run.setManagedAccount('src-a::native-1', account)
         run.claimAccount('src-a::native-1')
         run.clearManagedAccountState()
@@ -475,7 +477,7 @@ describe('FusionRun', () => {
             identityId: 'identity-1',
             name: 'Test User',
             attributes: { givenName: 'Nadya' },
-        } as Account
+        } as unknown as Account
         run.setManagedAccount('src-a::native-1', account)
         run.claimAccount('src-a::native-1', 'identity-1')
 
@@ -496,7 +498,7 @@ describe('FusionRun', () => {
             name: 'Uncorrelated User',
             uncorrelated: true,
             attributes: { givenName: 'Shadow' },
-        } as Account
+        } as unknown as Account
 
         run.setManagedAccount('src-a::native-uncorr-1', account)
 
@@ -627,8 +629,10 @@ describe('FusionRun', () => {
         const snapshot: RunStateSnapshot = {
             managedAccounts: [{ name: 'a1' }],
             fusionAccounts: [{ name: 'fa1' }],
+            fusionIdentityAccounts: [],
             identities: [{ id: 'id1', name: 'Identity One' }],
             fusionIdentityDecisions: [],
+            finishedFusionDecisions: [],
             pendingCandidateIdentityIds: [],
             pendingReviewUrlsByReviewerId: {},
             pendingReviewUrlsByCandidateId: {},
@@ -638,6 +642,24 @@ describe('FusionRun', () => {
             autoMergedIds: ['id-a'],
             matchScoringMs: 2500,
             phaseTimings: [{ phase: 'Setup', elapsed: '1.2s' }],
+            managedAccountInventory: {},
+            formCounters: {
+                formsCreated: 0,
+                formInstancesCreated: 0,
+                formsFound: 0,
+                formInstancesFound: 0,
+                answeredFormInstancesProcessed: 0,
+            },
+            formDeleteQueue: {
+                formsToDelete: [],
+                queuedFormDeleteIds: [],
+            },
+            managedAccountProcessing: {
+                state: 'idle',
+                startedAt: 0,
+                batchSize: 0,
+            },
+            trigramIndexBuilt: false,
         }
 
         const run = new FusionRun()
@@ -661,8 +683,10 @@ describe('FusionRun', () => {
         const snapshot: RunStateSnapshot = {
             managedAccounts: [],
             fusionAccounts: [],
+            fusionIdentityAccounts: [],
             identities: [],
             fusionIdentityDecisions: [],
+            finishedFusionDecisions: [],
             pendingCandidateIdentityIds: [],
             pendingReviewUrlsByReviewerId: {},
             pendingReviewUrlsByCandidateId: {},
@@ -672,6 +696,24 @@ describe('FusionRun', () => {
             autoMergedIds: [],
             matchScoringMs: 0,
             phaseTimings: [],
+            managedAccountInventory: {},
+            formCounters: {
+                formsCreated: 0,
+                formInstancesCreated: 0,
+                formsFound: 0,
+                formInstancesFound: 0,
+                answeredFormInstancesProcessed: 0,
+            },
+            formDeleteQueue: {
+                formsToDelete: [],
+                queuedFormDeleteIds: [],
+            },
+            managedAccountProcessing: {
+                state: 'idle',
+                startedAt: 0,
+                batchSize: 0,
+            },
+            trigramIndexBuilt: false,
         }
 
         const run = new FusionRun()
@@ -692,7 +734,7 @@ describe('FusionRun', () => {
             attributes: { mail: 'user1@example.com' },
             disabled: false,
             uncorrelated: false,
-        } as Account
+        } as unknown as Account
 
         run.setManagedAccount('src-ad-1::user1', acc1)
 
@@ -756,7 +798,7 @@ describe('FusionRun', () => {
             attributes: { mail: 'user1@example.com' },
             disabled: false,
             uncorrelated: false,
-        } as Account)
+        } as unknown as Account)
         run.claimAccount('src-ad-1::user1', 'id-1')
         run.addIdentity('id-1', { id: 'id-1', name: 'User 1' } as any)
 

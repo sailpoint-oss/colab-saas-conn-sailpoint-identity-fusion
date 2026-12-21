@@ -48,6 +48,6 @@ describe('logSettings readSettings', () => {
         expect(radio?.label).toBe('Log level')
         expect(radio?.type).toBe('radio')
         expect((radio?.options ?? []).map((option) => option.value)).toEqual(['error', 'warn', 'info', 'debug'])
-        expect(spec.sourceConfigInitialValues.logLevel).toBe('info')
+        expect(spec.sourceConfigInitialValues?.logLevel).toBe('info')
     })
 })

@@ -6,7 +6,7 @@ import {
     writePassingScenario,
     FIXTURE_BASEURL,
 } from './fixtures/minimalRecordingFixture'
-import { recordingChainDir } from '../../../data/recordingPaths'
+import { recordingScenarioDir } from '../../../data/recordingPaths'
 
 const REPO_ROOT = path.resolve(__dirname, '../../../..')
 
@@ -24,7 +24,7 @@ describe('test-recording CLI script', () => {
 
     beforeAll(() => {
         installPassingRecordingChain(passingChain)
-        const driftDir = recordingChainDir(driftChain, FIXTURE_BASEURL)
+        const driftDir = recordingScenarioDir(driftChain, FIXTURE_BASEURL)
         writePassingScenario(driftDir, { chainName: driftChain, includeDriftGolden: true })
     })
 

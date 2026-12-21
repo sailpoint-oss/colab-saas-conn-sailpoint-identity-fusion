@@ -90,13 +90,13 @@ describe('AccountAssembly', () => {
 
     describe('assembleManagedAccount', () => {
         it('pre-processes a managed account by creating FusionAccount and mapping attributes', async () => {
-            const account: Account = {
+            const account = {
                 id: 'acc-1',
                 name: 'john.doe',
                 sourceId: 'src-1',
                 sourceName: 'Source 1',
                 nativeIdentity: 'john.doe',
-            }
+            } as unknown as Account
 
             const fusionAccount = await assembly.assembleManagedAccount(account)
             expect(fusionAccount).toBeInstanceOf(FusionAccount)

@@ -11,6 +11,7 @@ describe('FusionLayers', () => {
         layers = new FusionLayers(
             collections,
             new Set(['Source A', 'Source B']),
+            new Set(),
             3600
         )
     })

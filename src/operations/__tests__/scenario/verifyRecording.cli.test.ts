@@ -1,5 +1,5 @@
 import * as path from 'path'
-import { recordingChainDir } from '../../../data/recordingPaths'
+import { recordingScenarioDir } from '../../../data/recordingPaths'
 import { verifyScenarioRecording, printScenarioVerifyReport } from './harness/scenarioRecordingVerify'
 
 const scenarioName =
@@ -11,7 +11,7 @@ const baseurl = process.env.BASEURL
 
 describe.skipIf(!scenarioName)('verifyRecording CLI', () => {
     it(`verifies recording: ${scenarioName}`, async () => {
-        const scenarioPath = path.join(recordingChainDir(scenarioName!, baseurl), 'scenario.json')
+        const scenarioPath = path.join(recordingScenarioDir(scenarioName!, baseurl), 'scenario.json')
         const result = await verifyScenarioRecording(scenarioPath)
         printScenarioVerifyReport(result, scenarioName!)
         expect(result.success).toBe(true)

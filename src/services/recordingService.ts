@@ -13,7 +13,7 @@ import {
     type AggregationReportRecording,
     type MatchingResultsRecording,
 } from './recordingService/reportArtifacts'
-import { parseRecordingChainRef, recordingCacheKey } from '../data/recordingPaths'
+import { parseRecordingScenarioRef, recordingCacheKey } from '../data/recordingPaths'
 import {
     getOrCreateRecordingStore,
     RecordingManifest,
@@ -103,7 +103,7 @@ function loadStepsFromDisk(store: RecordingStore): RecordedStep[] {
 }
 
 function buildScenario(scenarioRef: string, config: FusionConfig, store: RecordingStore, steps: RecordedStep[]): Record<string, unknown> {
-    const { scenarioName } = parseRecordingChainRef(scenarioRef, config.baseurl)
+    const { scenarioName } = parseRecordingScenarioRef(scenarioRef, config.baseurl)
     const firstStep = steps[0]
     const firstState = firstStep?.stateAfter
     const initialState = firstState
@@ -173,7 +173,7 @@ async function finalizeRecordingChain(
     log: LogService,
     reportsPath?: string
 ): Promise<string> {
-    const chainRef = parseRecordingChainRef(chainName, config.baseurl).chainRef
+    const chainRef = parseRecordingScenarioRef(chainName, config.baseurl).scenarioRef
     const cacheKey = recordingCacheKey(chainName, config.baseurl)
     if (finalizedChains.has(cacheKey)) return ''
     finalizedChains.add(cacheKey)

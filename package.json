@@ -38,7 +38,7 @@
         "test:watch": "vitest",
         "test:coverage": "vitest run --coverage",
         "test:scenario": "vitest run --config vitest.scenario.config.ts",
-        "typecheck": "tsc",
+        "typecheck": "tsc && tsc -p customizers/records/tsconfig.json --noEmit",
         "typecheck:tests": "tsc -p tsconfig.test.json"
     },
     "engines": {

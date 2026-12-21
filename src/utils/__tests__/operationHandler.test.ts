@@ -12,6 +12,7 @@ vi.mock('../../services/serviceRegistry', () => {
     const serviceRegistryMock = vi.fn().mockImplementation((_config, _context, res, _operationName) => {
         return {
             res,
+            setCustomizerInternalRecordsDir: vi.fn(),
             log: {
                 detail: vi.fn(),
                 info: vi.fn(),
@@ -89,6 +90,20 @@ describe('createOperationHandler', () => {
             // defaultFn gets called with (serviceRegistry, input)
             expect(defaultFn).toHaveBeenCalledWith(expect.any(Object), input)
             expect(context[operationName]).toBeUndefined()
+        })
+
+        it('should forward customizerInternalRecordsDir from input to serviceRegistry', async () => {
+            let receivedRegistry: any
+            defaultFn = vi.fn().mockImplementation((serviceRegistry: any) => {
+                receivedRegistry = serviceRegistry
+                serviceRegistry.res.send()
+                return Promise.resolve(undefined)
+            })
+            const handler = createOperationHandler(operationName, defaultFn, defaultOptions)
+            const inputWithDir = { customizerInternalRecordsDir: '/app/data/internal-records' }
+            await handler(context, inputWithDir, res)
+
+            expect(receivedRegistry.setCustomizerInternalRecordsDir).toHaveBeenCalledWith('/app/data/internal-records')
         })
 
         it('should run in Custom mode when custom operation exists in context', async () => {

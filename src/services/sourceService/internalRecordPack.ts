@@ -13,6 +13,7 @@ import {
     type InternalRecordManifest,
     compileInternalRecordDumps,
     inferInternalRecordSchema,
+    listDumpFileNames,
 } from './internalRecordFormat'
 
 export interface PackInternalRecordsOptions {
@@ -44,14 +45,6 @@ function writeSavedConfiguration(configurationPath: string, configuration: Inter
     }
     fs.mkdirSync(path.dirname(configurationPath), { recursive: true })
     fs.writeFileSync(configurationPath, `${JSON.stringify(sorted, null, 2)}\n`)
-}
-
-function listDumpFileNames(recordsDir: string): string[] {
-    if (!fs.existsSync(recordsDir)) return []
-    return fs
-        .readdirSync(recordsDir)
-        .filter((file) => file.toLowerCase().endsWith('.csv'))
-        .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
 }
 
 /**

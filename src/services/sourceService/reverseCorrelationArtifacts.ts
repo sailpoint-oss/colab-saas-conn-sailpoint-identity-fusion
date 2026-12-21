@@ -2,6 +2,10 @@ import {
     AttributeDefinitionTypeV2025,
     AttributeDefinitionV2025,
     CorrelationConfigV2025,
+    IdentityAttributeTransformV2025,
+    IdentityAttributeV2025,
+    IdentityProfilesV2025ApiListIdentityProfilesRequest,
+    IdentityProfileV2025,
     JsonPatchOperationV2025OpV2025,
     SchemaV2025,
     SourcesV2025ApiGetCorrelationConfigRequest,
@@ -13,6 +17,7 @@ import { FusionConfig, SourceConfig, SourceType } from '../../model/config'
 import { FusionRun } from '../../model/fusionRun'
 import { assert } from '../../utils/assert'
 import { ClientService, QueuePriority } from '../clientService'
+import type { IscApiSurface } from '../clientService/iscApiSurface'
 import { LogService } from '../logService'
 import {
     buildIdentityAttributeCreateErrorMessage,
@@ -333,7 +338,7 @@ export async function ensureFusionSchemaAttribute(
     }
 
     const updated = await client.call(
-        (api: any) => api.sources.putSourceSchema(requestParameters).then((r: any) => r.data),
+        (api) => api.sources.putSourceSchema(requestParameters).then((r) => r.data),
         { priority: QueuePriority.HIGH, context: `SourceService>ensureFusionSchemaAttribute ${attributeName}` }
     )
     if (!updated) {
@@ -369,8 +374,8 @@ export async function ensureIdentityAttribute(
     displayName: string
 ): Promise<void> {
     const { log, client } = deps
-    const existing = await client.call<any>(
-        (api: any) => api.identityAttributes.getIdentityAttribute({ name: attributeName }).then((r: any) => r.data),
+    const existing = await client.call<IdentityAttributeV2025>(
+        (api) => api.identityAttributes.getIdentityAttribute({ name: attributeName }).then((r) => r.data),
         { priority: QueuePriority.HIGH, context: `SourceService>ensureIdentityAttribute get ${attributeName}` }
     )
 
@@ -380,13 +385,13 @@ export async function ensureIdentityAttribute(
             return
         }
         const updated = await client.call(
-            (api: any) =>
+            (api) =>
                 api.identityAttributes
                     .putIdentityAttribute({
                         name: attributeName,
                         identityAttributeV2025: buildSearchableIdentityAttributePayload(attributeName, displayName),
                     })
-                    .then((r: any) => r.data),
+                    .then((r) => r.data),
             { priority: QueuePriority.HIGH, context: `SourceService>ensureIdentityAttribute update ${attributeName}` }
         )
         if (!updated) {
@@ -402,25 +407,25 @@ export async function ensureIdentityAttribute(
     const createPayload = {
         identityAttributeV2025: buildSearchableIdentityAttributePayload(attributeName, displayName),
     }
-    let created: any
+    let created: IdentityAttributeV2025 | undefined
     try {
         created = await client.call(
-            (api: any) => api.identityAttributes.createIdentityAttribute(createPayload).then((r: any) => r.data),
+            (api) => api.identityAttributes.createIdentityAttribute(createPayload).then((r) => r.data),
             { priority: QueuePriority.HIGH, context: `SourceService>ensureIdentityAttribute create ${attributeName}`, throwOnError: true }
         )
-    } catch (error: any) {
+    } catch (error: unknown) {
         if (isIdentityAttributeAlreadyExistsError(error)) {
             log.warn(
                 `Create reported existing identity attribute "${attributeName}". Retrying as idempotent update to searchable=true.`
             )
             const updated = await client.call(
-                (api: any) =>
+                (api) =>
                     api.identityAttributes
                         .putIdentityAttribute({
                             name: attributeName,
                             identityAttributeV2025: buildSearchableIdentityAttributePayload(attributeName, displayName),
                         })
-                        .then((r: any) => r.data),
+                        .then((r) => r.data),
                 { priority: QueuePriority.HIGH, context: `SourceService>ensureIdentityAttribute update-after-conflict ${attributeName}` }
             )
             if (updated) {
@@ -444,12 +449,15 @@ export async function ensureIdentityAttribute(
     log.info(`Created searchable identity attribute "${attributeName}"`)
 }
 
-function isIdentityAttributeAlreadyExistsError(error: any): boolean {
-    const detailCode = String(error?.response?.data?.detailCode ?? '').toLowerCase()
-    const detailMessage = String(error?.response?.data?.detailMessage ?? '').toLowerCase()
+function isIdentityAttributeAlreadyExistsError(error: unknown): boolean {
+    const responseData = (error as {
+        response?: { data?: { detailCode?: unknown; detailMessage?: unknown; messages?: Array<{ text?: unknown }> } }
+    } | null)?.response?.data
+    const detailCode = String(responseData?.detailCode ?? '').toLowerCase()
+    const detailMessage = String(responseData?.detailMessage ?? '').toLowerCase()
     const message = error instanceof Error ? error.message.toLowerCase() : String(error ?? '').toLowerCase()
-    const apiMessages = Array.isArray(error?.response?.data?.messages)
-        ? error.response.data.messages.map((m: any) => String(m?.text ?? '').toLowerCase()).join(' | ')
+    const apiMessages = Array.isArray(responseData?.messages)
+        ? responseData.messages.map((m) => String(m?.text ?? '').toLowerCase()).join(' | ')
         : ''
     const combined = `${detailCode} ${detailMessage} ${message} ${apiMessages}`
     return combined.includes('already exists') || combined.includes('duplicate')
@@ -480,7 +488,7 @@ export async function ensureIdentityProfileMapping(
         )
     }
     log.info(
-        `Found ${matchingProfiles.length} identity profile(s) for fusion source "${fusionSource?.name ?? fusionSourceId}": ${matchingProfiles.map((p: any) => p.id).join(', ')}`
+        `Found ${matchingProfiles.length} identity profile(s) for fusion source "${fusionSource?.name ?? fusionSourceId}": ${matchingProfiles.map((p) => p.id).join(', ')}`
     )
 
     assert(fusionSource, 'Fusion source not found')
@@ -490,20 +498,26 @@ export async function ensureIdentityProfileMapping(
     }
 }
 
-async function getMatchingIdentityProfiles(deps: ReverseCorrelationDeps, fusionSourceId: string): Promise<any[]> {
-    const profiles = await deps.client.call(
-        (api: any, params: any) => api.identityProfiles.listIdentityProfiles(params),
+type IdentityProfileWithLegacySource = IdentityProfileV2025 & { source?: { id?: string } }
+
+async function getMatchingIdentityProfiles(
+    deps: ReverseCorrelationDeps,
+    fusionSourceId: string
+): Promise<IdentityProfileWithLegacySource[]> {
+    const profiles = await deps.client.call<IdentityProfileWithLegacySource>(
+        (api: IscApiSurface, params: IdentityProfilesV2025ApiListIdentityProfilesRequest) =>
+            api.identityProfiles.listIdentityProfiles(params),
         { priority: QueuePriority.HIGH, context: 'SourceService>ensureIdentityProfileMapping listProfiles', paginate: { mode: 'sequential' } }
     )
 
     return profiles.filter(
-        (p: any) => p.authoritativeSource?.id === fusionSourceId || p.source?.id === fusionSourceId
+        (p) => p.authoritativeSource?.id === fusionSourceId || p.source?.id === fusionSourceId
     )
 }
 
 async function upsertIdentityProfileTransform(
     deps: ReverseCorrelationDeps,
-    profile: any,
+    profile: IdentityProfileWithLegacySource,
     attributeName: string,
     fusionSourceId: string,
     fusionSourceName: string
@@ -522,7 +536,7 @@ async function upsertIdentityProfileTransform(
     }
 
     const transforms = profile.identityAttributeConfig?.attributeTransforms ?? []
-    const existingIndex = transforms.findIndex((t: any) => t.identityAttributeName === attributeName)
+    const existingIndex = transforms.findIndex((t) => t.identityAttributeName === attributeName)
 
     if (existingIndex >= 0) {
         const existing = transforms[existingIndex]
@@ -559,7 +573,7 @@ async function upsertIdentityProfileTransform(
             },
         ]
 
-    let updatedProfile: any
+    let updatedProfile: IdentityProfileV2025 | undefined
     try {
         updatedProfile = await client.call(
             (api) => api.identityProfiles.updateIdentityProfile({
@@ -568,7 +582,7 @@ async function upsertIdentityProfileTransform(
             }).then((r) => r.data),
             { priority: QueuePriority.HIGH, context: `SourceService>ensureIdentityProfileMapping upsert ${attributeName} profile=${profile.id}`, throwOnError: true }
         )
-    } catch (error: any) {
+    } catch (error: unknown) {
         throw new ConnectorError(
             buildIdentityProfileUpsertErrorMessage(profile.id!, attributeName, error),
             ConnectorErrorType.Generic
@@ -615,17 +629,17 @@ export async function ensureManagedSourceCorrelation(
     )
 
     const correlationConfig = await client.call<CorrelationConfigV2025>(
-        (api: any) =>
+        (api) =>
             api.sources
                 .getCorrelationConfig({
                     id: managedSourceId,
                 } as SourcesV2025ApiGetCorrelationConfigRequest)
-                .then((r: any) => r.data),
+                .then((r) => r.data),
         { priority: QueuePriority.HIGH, context: `SourceService>ensureManagedSourceCorrelation get ${managedSourceId}` }
     )
 
     const assignments = correlationConfig?.attributeAssignments ?? []
-    const alreadyExists = assignments.some((a: any) => a.property === attributeName && a.value === accountIdAttribute)
+    const alreadyExists = assignments.some((a) => a.property === attributeName && a.value === accountIdAttribute)
     if (alreadyExists) {
         log.debug(
             `Managed source ${managedSourceId} already has correlation rule for "${attributeName}" -> "${accountIdAttribute}"`
@@ -640,7 +654,7 @@ export async function ensureManagedSourceCorrelation(
             {
                 property: attributeName,
                 value: accountIdAttribute,
-                operation: 'EQ' as any,
+                operation: 'EQ',
                 complex: false,
                 ignoreCase: false,
                 matchMode: undefined,
@@ -650,13 +664,13 @@ export async function ensureManagedSourceCorrelation(
     }
 
     const updated = await client.call(
-        (api: any) =>
+        (api) =>
             api.sources
                 .putCorrelationConfig({
                     id: managedSourceId,
                     correlationConfigV2025: updatedConfig,
                 } as SourcesV2025ApiPutCorrelationConfigRequest)
-                .then((r: any) => r.data),
+                .then((r) => r.data),
         { priority: QueuePriority.HIGH, context: `SourceService>ensureManagedSourceCorrelation put ${managedSourceId}` }
     )
     if (!updated) {
@@ -678,8 +692,8 @@ async function hasFusionSchemaAttribute(deps: ReverseCorrelationDeps, attributeN
 }
 
 async function hasSearchableIdentityAttribute(deps: ReverseCorrelationDeps, attributeName: string): Promise<boolean> {
-    const existing = await deps.client.call<any>(
-        (api: any) => api.identityAttributes.getIdentityAttribute({ name: attributeName }).then((r: any) => r.data),
+    const existing = await deps.client.call<IdentityAttributeV2025>(
+        (api) => api.identityAttributes.getIdentityAttribute({ name: attributeName }).then((r) => r.data),
         { priority: QueuePriority.HIGH, context: `SourceService>hasSearchableIdentityAttribute get ${attributeName}` }
     )
     return !!existing?.searchable
@@ -697,17 +711,18 @@ async function hasIdentityProfileMapping(
     const fusionSource = deps.getFusionSource()
     const fusionSourceId = deps.getFusionSourceId()
     assert(fusionSource, 'Fusion source not found')
-    const profiles = await deps.client.call(
-        (api: any, params: any) => api.identityProfiles.listIdentityProfiles(params),
+    const profiles = await deps.client.call<IdentityProfileWithLegacySource>(
+        (api: IscApiSurface, params: IdentityProfilesV2025ApiListIdentityProfilesRequest) =>
+            api.identityProfiles.listIdentityProfiles(params),
         { priority: QueuePriority.HIGH, context: `SourceService>hasIdentityProfileMapping listProfiles ${attributeName}`, paginate: { mode: 'sequential' } }
     )
     const matchingProfiles = profiles.filter(
-        (p: any) => p.authoritativeSource?.id === fusionSourceId || p.source?.id === fusionSourceId
+        (p) => p.authoritativeSource?.id === fusionSourceId || p.source?.id === fusionSourceId
     )
     if (matchingProfiles.length === 0) {
         return false
     }
-    return matchingProfiles.every((profile: any) =>
+    return matchingProfiles.every((profile) =>
         profileHasIdentityAttributeTransform(profile, attributeName)
     )
 }
@@ -726,9 +741,9 @@ export async function waitForIdentityProfileMapping(
             deps,
             `SourceService>waitForIdentityProfileMapping ${attributeName} profile=${profileId} attempt=${attempt}`
         )
-        const profile = profiles.find((p: any) => p.id === profileId)
+        const profile = profiles.find((p) => p.id === profileId)
         const transforms = profile?.identityAttributeConfig?.attributeTransforms ?? []
-        const verified = transforms.some((t: any) =>
+        const verified = transforms.some((t) =>
             isDesiredIdentityProfileTransform(t, attributeName, fusionSourceName, fusionSourceId)
         )
         if (verified) {
@@ -741,20 +756,27 @@ export async function waitForIdentityProfileMapping(
     return false
 }
 
-async function fetchIdentityProfiles(deps: ReverseCorrelationDeps, context: string): Promise<any[]> {
-    return deps.client.call(
-        (api: any, params: any) => api.identityProfiles.listIdentityProfiles(params),
+async function fetchIdentityProfiles(
+    deps: ReverseCorrelationDeps,
+    context: string
+): Promise<IdentityProfileWithLegacySource[]> {
+    return deps.client.call<IdentityProfileWithLegacySource>(
+        (api: IscApiSurface, params: IdentityProfilesV2025ApiListIdentityProfilesRequest) =>
+            api.identityProfiles.listIdentityProfiles(params),
         { priority: QueuePriority.HIGH, context, paginate: { mode: 'sequential' } }
     )
 }
 
-function profileHasIdentityAttributeTransform(profile: any, attributeName: string): boolean {
+function profileHasIdentityAttributeTransform(
+    profile: IdentityProfileWithLegacySource | undefined,
+    attributeName: string
+): boolean {
     const transforms = profile?.identityAttributeConfig?.attributeTransforms ?? []
-    return transforms.some((t: any) => t?.identityAttributeName === attributeName)
+    return transforms.some((t) => t?.identityAttributeName === attributeName)
 }
 
 function isDesiredIdentityProfileTransform(
-    transform: any,
+    transform: IdentityAttributeTransformV2025 | undefined,
     attributeName: string,
     fusionSourceName: string,
     fusionSourceId: string
@@ -765,7 +787,7 @@ function isDesiredIdentityProfileTransform(
     if (transform?.transformDefinition?.type !== 'accountAttribute') {
         return false
     }
-    const transformAttrs = transform?.transformDefinition?.attributes ?? {}
+    const transformAttrs = (transform?.transformDefinition?.attributes ?? {}) as Record<string, unknown>
     const sourceMatches =
         transformAttrs.sourceName === fusionSourceName || transformAttrs.sourceId === fusionSourceId
     return sourceMatches && transformAttrs.attributeName === attributeName
@@ -789,14 +811,14 @@ async function hasManagedSourceCorrelation(
     }
 
     const correlationConfig = await deps.client.call<CorrelationConfigV2025>(
-        (api: any) =>
+        (api) =>
             api.sources
                 .getCorrelationConfig({
                     id: managedSourceId,
                 } as SourcesV2025ApiGetCorrelationConfigRequest)
-                .then((r: any) => r.data),
+                .then((r) => r.data),
         { priority: QueuePriority.HIGH, context: `SourceService>hasManagedSourceCorrelation get ${managedSourceId}` }
     )
     const assignments = correlationConfig?.attributeAssignments ?? []
-    return assignments.some((a: any) => a.property === attributeName && a.value === accountIdAttribute)
+    return assignments.some((a) => a.property === attributeName && a.value === accountIdAttribute)
 }

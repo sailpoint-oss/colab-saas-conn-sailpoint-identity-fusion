@@ -54,7 +54,7 @@ describe('accountDisable', () => {
 
     it('disables a fusion account and returns updated ISC account', async () => {
         const registry = createRegistry()
-        registry.fusion.getISCAccount.mockResolvedValue({ id: 'isc-disabled' })
+        ;(registry.fusion.getISCAccount as Mock).mockResolvedValue({ id: 'isc-disabled' })
         const fusionAccount = { managedKey: 'fusion-1', disable: vi.fn() }
         ;(rebuildFusionAccount as Mock).mockResolvedValue(fusionAccount)
 

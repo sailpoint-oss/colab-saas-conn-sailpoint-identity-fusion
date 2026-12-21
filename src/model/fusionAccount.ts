@@ -271,13 +271,6 @@ export class FusionAccount {
         return trimStr(this.identityInfoValue?.displayName)
     }
 
-    /**
-     * @deprecated Use {@link identityDisplayName} for friendly labels or {@link identityAlias} for login/override.
-     */
-    get identityName(): string | undefined {
-        return this.identityDisplayName
-    }
-
     get disabled(): boolean {
         return this.layers.disabled
     }
