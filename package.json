@@ -69,6 +69,7 @@
         "eslint": "^10.3.0",
         "eslint-plugin-jsdoc": "^62.9.0",
         "express": "^5.2.1",
+        "express-rate-limit": "^8.7.6",
         "globals": "^17.6.0",
         "knip": "^6.23.0",
         "markdownlint-cli": "^0.49.0",
@@ -99,7 +100,9 @@
                 "vitest.scenario.config.ts"
             ]
         },
-        "ignoreBinaries": ["mount"],
+        "ignoreBinaries": [
+            "mount"
+        ],
         "rules": {
             "duplicates": "off"
         }

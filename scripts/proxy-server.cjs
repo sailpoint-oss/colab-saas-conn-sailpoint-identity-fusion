@@ -7,6 +7,7 @@
  * use the same tenant-scoped path as LogService disk routing.
  */
 const express = require('express')
+const rateLimit = require('express-rate-limit')
 const fs = require('fs')
 const path = require('path')
 const stream = require('stream')
@@ -195,6 +196,15 @@ const runConnectorCommand = async (cmd, res) => {
 }
 
 const app = express()
+
+app.use(
+    rateLimit({
+        windowMs: 60 * 1000,
+        limit: 300,
+        standardHeaders: true,
+        legacyHeaders: false,
+    })
+)
 
 app.post('/', (req, res, next) => {
     const contentType = req.headers['content-type'] || ''
