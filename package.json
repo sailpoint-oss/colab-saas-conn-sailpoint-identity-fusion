@@ -72,7 +72,7 @@
         "express-rate-limit": "^8.7.6",
         "globals": "^17.6.0",
         "knip": "^6.23.0",
-        "markdownlint-cli": "^0.49.0",
+        "markdownlint-cli": "^0.50.1",
         "prettier": "^3.8.3",
         "typescript": "~5.5.4",
         "typescript-eslint": "^8.59.2",
