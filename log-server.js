@@ -3,7 +3,7 @@ const express = require('express')
 const fs = require('fs')
 const path = require('path')
 
-const PORT = process.env.PORT || 2389
+const PORT = process.env.PORT || 3000
 const LOG_FILE = process.env.LOG_FILE || 'logs/remote-logs.txt'
 
 // ANSI color codes
@@ -29,7 +29,19 @@ const colors = {
 }
 
 // Sanitize: strip newlines/carriage returns to prevent log injection attacks
-const sanitizeLog = (message) => message.replace(/[\r\n]+/g, ' ')
+const sanitizeLog = (message) => {
+    // Convert to string to prevent bypass via arrays/objects and crash due to missing replace method
+    if (typeof message !== 'string') {
+        try {
+            message = JSON.stringify(message)
+        } catch {
+            message = String(message)
+        }
+    }
+    // Remove all ASCII control characters (except tab \x09), DEL, and Unicode line/paragraph separators
+    // eslint-disable-next-line no-control-regex
+    return message.replace(/[\x00-\x08\x0A-\x1F\x7F\u0085\u2028\u2029]+/g, ' ')
+}
 
 // Colorize log messages
 const colorizeLog = (message) => {
@@ -72,11 +84,7 @@ app.use(express.json({ limit: '10mb', type: 'application/json' }))
 app.use(express.text({ limit: '10mb', type: 'text/plain' }))
 app.use(express.text({ limit: '10mb', type: '*/*' })) // Catch-all for other text types
 
-// Helper to get short timestamp (HH:MM:SS)
-const getShortTimestamp = () => {
-    const now = new Date()
-    return now.toTimeString().split(' ')[0] // HH:MM:SS
-}
+
 
 // Health check endpoint - only for GET requests
 app.get('/', (req, res) => {

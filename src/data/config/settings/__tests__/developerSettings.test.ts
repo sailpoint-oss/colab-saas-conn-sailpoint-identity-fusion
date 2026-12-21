@@ -1,76 +1,150 @@
-import type { FusionConfigBuild } from '../../types'
-import { applySettings, runtimeDefaults } from '../developerSettings'
+import { readSettings, connectorSpecInitialValues } from '../developerSettings'
 
-describe('developerSettings applySettings', () => {
-    it('defaults reset to false when omitted', () => {
-        const config = {} as unknown as FusionConfigBuild
+describe('developerSettings readSettings', () => {
+    it('defaults resetAccounts to false when omitted', () => {
+        const raw = {}
 
-        applySettings(config)
+        const result = readSettings(raw)
 
-        expect(config.reset).toBe(false)
+        expect(result.resetAccounts).toBe(false)
     })
 
-    it('normalizes string "true" to boolean true for reset', () => {
-        const config = { reset: 'true' as unknown as boolean } as unknown as FusionConfigBuild
+    it('defaults resetForms to false when omitted', () => {
+        const raw = {}
 
-        applySettings(config)
+        const result = readSettings(raw)
 
-        expect(config.reset).toBe(true)
+        expect(result.resetForms).toBe(false)
     })
 
-    it('normalizes string "false" to boolean false for reset', () => {
-        const config = { reset: 'false' as unknown as boolean } as unknown as FusionConfigBuild
+    it('defaults managedAccountsBatchSize to 100 when omitted', () => {
+        const raw = {}
 
-        applySettings(config)
+        const result = readSettings(raw)
 
-        expect(config.reset).toBe(false)
+        expect(result.managedAccountsBatchSize).toBe(connectorSpecInitialValues.managedAccountsBatchSize)
+    })
+
+    it('returns configured managedAccountsBatchSize when valid', () => {
+        const raw = { managedAccountsBatchSize: 25 }
+
+        const result = readSettings(raw)
+
+        expect(result.managedAccountsBatchSize).toBe(25)
+    })
+
+    it('defaults scoringMaxConcurrency to 12 when omitted', () => {
+        const raw = {}
+
+        const result = readSettings(raw)
+
+        expect(result.scoringMaxConcurrency).toBe(connectorSpecInitialValues.scoringMaxConcurrency)
+    })
+
+    it('returns configured scoringMaxConcurrency when valid', () => {
+        const raw = { scoringMaxConcurrency: 5 }
+
+        const result = readSettings(raw)
+
+        expect(result.scoringMaxConcurrency).toBe(5)
+    })
+
+    it('normalizes string "true" to boolean true for resetAccounts', () => {
+        const raw = { resetAccounts: 'true' as unknown as boolean }
+
+        const result = readSettings(raw)
+
+        expect(result.resetAccounts).toBe(true)
+    })
+
+    it('normalizes string "false" to boolean false for resetAccounts', () => {
+        const raw = { resetAccounts: 'false' as unknown as boolean }
+
+        const result = readSettings(raw)
+
+        expect(result.resetAccounts).toBe(false)
+    })
+
+    it('reads legacy reset key as resetAccounts when resetAccounts is omitted', () => {
+        const raw = { reset: 'true' as unknown as boolean }
+
+        const result = readSettings(raw)
+
+        expect(result.resetAccounts).toBe(true)
+    })
+
+    it('prefers resetAccounts over legacy reset key', () => {
+        const raw = {
+            resetAccounts: 'false' as unknown as boolean,
+            reset: 'true' as unknown as boolean,
+        }
+
+        const result = readSettings(raw)
+
+        expect(result.resetAccounts).toBe(false)
+    })
+
+    it('normalizes string "true" to boolean true for resetForms', () => {
+        const raw = { resetForms: 'true' as unknown as boolean }
+
+        const result = readSettings(raw)
+
+        expect(result.resetForms).toBe(true)
     })
 
     it('defaults concurrencyCheckEnabled to true when omitted', () => {
-        const config = {} as unknown as FusionConfigBuild
+        const raw = {}
 
-        applySettings(config)
+        const result = readSettings(raw)
 
-        expect(config.concurrencyCheckEnabled).toBe(true)
+        expect(result.concurrencyCheckEnabled).toBe(true)
     })
 
     it('normalizes string "false" to boolean false for concurrencyCheckEnabled', () => {
-        const config = { concurrencyCheckEnabled: 'false' as unknown as boolean } as unknown as FusionConfigBuild
+        const raw = { concurrencyCheckEnabled: 'false' as unknown as boolean }
 
-        applySettings(config)
+        const result = readSettings(raw)
 
-        expect(config.concurrencyCheckEnabled).toBe(false)
+        expect(result.concurrencyCheckEnabled).toBe(false)
     })
 
     it('defaults forceAttributeRefresh to false when omitted', () => {
-        const config = {} as unknown as FusionConfigBuild
+        const raw = {}
 
-        applySettings(config)
+        const result = readSettings(raw)
 
-        expect(config.forceAttributeRefresh).toBe(false)
+        expect(result.forceAttributeRefresh).toBe(false)
+    })
+
+    it('defaults skipDuplicateFusionAccounts to false when omitted', () => {
+        const raw = {}
+
+        const result = readSettings(raw)
+
+        expect(result.skipDuplicateFusionAccounts).toBe(false)
+    })
+
+    it('normalizes string "true" to boolean true for skipDuplicateFusionAccounts', () => {
+        const raw = { skipDuplicateFusionAccounts: 'true' as unknown as boolean }
+
+        const result = readSettings(raw)
+
+        expect(result.skipDuplicateFusionAccounts).toBe(true)
     })
 
     it('normalizes string "true" to boolean true for forceAttributeRefresh', () => {
-        const config = { forceAttributeRefresh: 'true' as unknown as boolean } as unknown as FusionConfigBuild
+        const raw = { forceAttributeRefresh: 'true' as unknown as boolean }
 
-        applySettings(config)
+        const result = readSettings(raw)
 
-        expect(config.forceAttributeRefresh).toBe(true)
+        expect(result.forceAttributeRefresh).toBe(true)
     })
 
-    it('defaults externalLoggingEnabled to false when omitted', () => {
-        const config = {} as unknown as FusionConfigBuild
+    it('defaults concurrencyCheckEnabled to true when omitted', () => {
+        const raw = {}
 
-        applySettings(config)
+        const result = readSettings(raw)
 
-        expect(config.externalLoggingEnabled).toBe(false)
-    })
-
-    it('normalizes string "true" to boolean true for externalLoggingEnabled', () => {
-        const config = { externalLoggingEnabled: 'true' as unknown as boolean, externalLoggingUrl: 'http://localhost' } as unknown as FusionConfigBuild
-
-        applySettings(config)
-
-        expect(config.externalLoggingEnabled).toBe(true)
+        expect(result.concurrencyCheckEnabled).toBe(true)
     })
 })

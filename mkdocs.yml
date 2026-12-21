@@ -1,47 +1,111 @@
 site_name: Identity Fusion NG Documentation
 site_description: Identity Fusion NG usage guides and operations reference
+site_url: https://fernando-delosrios-sp.github.io/colab-saas-conn-sailpoint-identity-fusion/
+repo_url: https://github.com/fernando-delosrios-sp/colab-saas-conn-sailpoint-identity-fusion
+edit_uri: edit/main/docs/
 site_dir: site
 docs_dir: docs
 exclude_docs: README.md
 
+extra_css:
+    - stylesheets/extra.css
+
 theme:
     name: material
+    features:
+        - navigation.instant
+        - navigation.tracking
+        - navigation.top
+        - navigation.prune
+        - search.suggest
+        - search.highlight
+        - content.code.copy
+        - content.action.edit
+        - toc.follow
+    icon:
+        edit: material/pencil
 
 nav:
     - Home: index.md
-    - Get started: get-started.md
-    - Concepts:
-          - Map, define, and match: concepts/map-define-match.md
-    - Configuration guides:
-          - Guides overview: guides/index.md
-          - Core pipeline:
-                - Map: guides/map.md
-                - Define: guides/define.md
-                - Match: guides/match.md
-                - Matching algorithms: guides/matching-algorithms.md
-          - Sources and scope:
-                - Source configuration: guides/source-configuration.md
-          - Deployment and integration:
-                - Advanced connection settings: guides/advanced-connection-settings.md
-                - Proxy mode: guides/proxy-mode.md
-          - Change management:
-                - Migration from previous Identity Fusion: guides/migration-from-previous-fusion.md
-                - Testing process: guides/testing-process.md
-    - Run and troubleshoot:
-          - Troubleshooting: guides/troubleshooting.md
-    - Operations reference:
-          - Connector operations (APIs ISC calls): operations/index.md
-          - Connectivity:
-                - Test connection: operations/test-connection.md
-                - Dry run (custom): operations/custom-dryrun.md
-          - Schema and reads:
-                - Account discover schema: operations/account-discover-schema.md
-                - Account list: operations/account-list.md
-                - Account read: operations/account-read.md
-          - Account lifecycle:
-                - Account create: operations/account-create.md
-                - Account update: operations/account-update.md
-                - Account enable: operations/account-enable.md
-                - Account disable: operations/account-disable.md
-          - Entitlements:
-                - Entitlement list: operations/entitlement-list.md
+    - Use guides:
+          - Getting started: getting-started/index.md
+          - Configuration guides:
+                - Overview: use-guides/configuration/index.md
+                - Scope and sources:
+                      - Configuring sources and scope: use-guides/configuration/configuring-sources-and-scope.md
+                      - Source types: use-guides/configuration/source-types.md
+                - Map and Define:
+                      - Mapping attributes: use-guides/configuration/mapping-attributes.md
+                      - Defining attributes: use-guides/configuration/defining-attributes.md
+                      - Records customizer: use-guides/configuration/records-customizer.md
+                - Match:
+                      - Matching identities: use-guides/configuration/matching-identities.md
+                      - Managing correlation: use-guides/configuration/managing-correlation.md
+                      - Managing reviewers: use-guides/configuration/managing-reviewers.md
+                      - Review forms and reviewers: use-guides/configuration/review-forms-and-reviewers.md
+                      - Tuning matching algorithms: use-guides/configuration/tuning-matching-algorithms.md
+                      - Match tuning cookbooks: use-guides/configuration/match-tuning-cookbooks.md
+          - Operation guides:
+                - Overview: use-guides/operation/index.md
+                - Monitor aggregation progress: use-guides/operation/monitor-aggregation-progress.md
+                - Tune API performance: use-guides/operation/tune-api-performance.md
+                - Analyze changes with dry-run: use-guides/operation/analyze-with-dry-run.md
+                - Run the connector via proxy: use-guides/operation/run-via-proxy.md
+                - Capture scenarios for replay: use-guides/operation/capture-scenarios-for-replay.md
+                - Reset Fusion state: use-guides/operation/reset-fusion-state.md
+                - Verify a deployed connector build: use-guides/operation/verify-deployed-connector-build.md
+          - Validation and troubleshooting:
+                - Testing and validation: use-guides/validation-and-troubleshooting/testing-and-validation.md
+                - Troubleshooting: use-guides/validation-and-troubleshooting/troubleshooting.md
+          - Deployment:
+                - Production rollout with existing identities: use-guides/deployment/existing-identities-production-rollout.md
+                - Migrating from Identity Fusion v1: use-guides/deployment/migrating-from-identity-fusion-v1.md
+                - Two-stage historical record reconciliation: use-guides/deployment/two-stage-historical-record-reconciliation.md
+    - Configuration:
+          - Configuration reference: configuration/index.md
+          - Connection Settings: configuration/connection.md
+          - Source Settings: configuration/source.md
+          - Attribute Mapping Settings: configuration/mapping.md
+          - Attribute Definition Settings: configuration/definition.md
+          - Attribute Matching Settings: configuration/matching.md
+          - Advanced Settings: configuration/advanced.md
+    - Technical reference:
+          - Standard account schema: reference/standard-account-schema.md
+          - Velocity context: reference/velocity-context.md
+          - ISC PAT scopes: reference/pat-scopes.md
+          - Observability: reference/observability.md
+          - Match flow: reference/match-flow.md
+          - Proxy deployment: reference/proxy-mode.md
+          - Scenario recording: reference/scenario-recording.md
+          - Configuration to account-list phases: reference/config-to-phases.md
+          - Connector operations:
+                - Connector operations (APIs ISC calls): operations/index.md
+                - Connectivity:
+                      - Test connection: operations/test-connection.md
+                      - Dry-run mode: operations/dry-run.md
+                - Schema and reads:
+                      - Account discover schema: operations/account-discover-schema.md
+                      - Account list: operations/account-list.md
+                      - Account read: operations/account-read.md
+                - Account lifecycle:
+                      - Account create: operations/account-create.md
+                      - Account update: operations/account-update.md
+                      - Account enable: operations/account-enable.md
+                      - Account disable: operations/account-disable.md
+                - Entitlements:
+                      - Entitlement list: operations/entitlement-list.md
+    - Glossary:
+          - Glossary: glossary.md
+    - Changelog: CHANGELOG.md
+
+markdown_extensions:
+    - attr_list
+    - admonition
+    - pymdownx.details
+    - pymdownx.superfences:
+          custom_fences:
+              - name: mermaid
+                class: mermaid
+                format: !!python/name:pymdownx.superfences.fence_code_format
+
+

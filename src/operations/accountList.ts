@@ -1,77 +1,119 @@
-import { ConnectorError, StdAccountListInput } from '@sailpoint/connector-sdk'
+import { ConnectorError, ConnectorErrorType, StdAccountListInput } from '@sailpoint/connector-sdk'
 import { ServiceRegistry } from '../services/serviceRegistry'
-import {
-    type CorePipelineOptions,
-    setupPhase,
-    fetchPhase,
-    refreshPhase,
-    processPhase,
-    uniqueAttributesPhase,
-    reportPhase,
-    outputPhase,
-} from './helpers/corePipeline'
+import { AggregationTracker } from '../services/fusionService'
+import { parseDryRunInput, type FetchResult } from './helpers/accountListHelpers'
+import { runAccountListPhases } from './helpers/accountListOrchestration'
+import { reportEpilogue } from './helpers/accountListPhases'
+
+export { hydrateCorrelatedManagedAccountIdentities } from './helpers/accountListPhases'
 
 /**
- * Account list operation - Main entry point for identity fusion processing.
+ * Account list operation — main entry point for identity fusion processing.
  *
- * Processing Flow (Work Queue Pattern):
- * 1. SETUP — Load sources, schema, and initialize attribute counters
- * 2. FETCH — Load fusion accounts, identities, managed accounts, form data, and sender in parallel
- * 3. REFRESH — Existing fusion accounts
- * 4. PROCESS — Identities, decisions, managed accounts, reconcile form state
- * 5. UNIQUE ATTRIBUTES — Unique attribute refresh
- * 6. OUTPUT — Cleanup, send accounts to platform, save state
- * 7. REPORT — Generate fusion report (conditional)
+ * Supports an optional dry-run mode via the dryRun input parameter:
+ *   { dryRun: { enabled: true, saveFile?: boolean, sendEmail?: string | string[] } }
+ *
+ * When dry-run mode is active, the operation runs the full account-list pipeline
+ * with write inhibition via DryRunApiAdapter, streams `StdAccountListOutput` objects identical to
+ * persistent aggregation, emits optional report artifacts (file and/or email),
+ * and logs a run summary to the console.
+ *
+ * The pipeline (phases 1-5) is fallible; the report epilogue always runs so
+ * that durable artifacts survive pipeline failures. Pipeline errors are
+ * rethrown after the epilogue so failed runs are still marked failed.
  */
 export const accountList = async (serviceRegistry: ServiceRegistry, input: StdAccountListInput) => {
-    ServiceRegistry.setCurrent(serviceRegistry)
     const { log, sources } = serviceRegistry
-    const options: CorePipelineOptions = { mode: { kind: 'aggregation' } }
+    const dryRun = parseDryRunInput(input)
+    const isPersistent = !dryRun?.enabled
 
-    let processLockAcquired = false
+    // --- Mode resolution ---
+    if (dryRun?.enabled) {
+        const recordingMode = serviceRegistry.config.recording?.mode ?? 'off'
+        if (recordingMode !== 'off' || serviceRegistry.run.isRecordMode) {
+            throw new ConnectorError(
+                'Dry-run mode cannot be combined with recording mode. Disable recording or dry-run before running account list.',
+                ConnectorErrorType.Generic
+            )
+        }
+        serviceRegistry.activateDryRunMode()
+    }
+
+    const timer = log.timer()
+    log.startOperationHeartbeat(() => serviceRegistry.getHeartbeatSnapshot())
+    const customizerInternalRecordsDir = (input as any)?.customizerInternalRecordsDir as string | undefined
+    if (customizerInternalRecordsDir) {
+        serviceRegistry.setCustomizerInternalRecordsDir(customizerInternalRecordsDir)
+    }
+    const phaseResult: { fetchResult?: FetchResult; outputCount?: number; continued: boolean } = {
+        continued: true,
+    }
+    let runError: unknown
 
     try {
-        const timer = log.timer()
-        log.info('Starting aggregation')
+        // --- Pipeline (phases 1–5) ---
+        try {
+            log.detail({ action: dryRun ? 'start dry-run analysis' : 'start aggregation' })
+            await runAccountListPhases(
+                serviceRegistry,
+                {
+                    isPersistent,
+                    tracker: new AggregationTracker(),
+                    streamProgress: { sent: 0 },
+                    schema: input.schema,
+                    customizerInternalRecordsDir,
+                },
+                { log, timer, logPhases: true, result: phaseResult }
+            )
+            if (!phaseResult.continued) return
+        } catch (error) {
+            runError = error
+            if (serviceRegistry.abortSignal?.aborted) {
+                if (!sources.run.isRecordMode) {
+                    sources.clearManagedAccounts?.()
+                    sources.clearFusionAccounts?.()
+                    serviceRegistry.identities?.clear?.()
+                }
+                throw error
+            }
+            log.warn(`Pipeline failed — running report epilogue before propagating: ${(error as Error).message}`)
+        }
 
-        const shouldContinue = await setupPhase(serviceRegistry, input.schema, options)
-        processLockAcquired = true
-        if (!shouldContinue) return
-        timer.phase('PHASE 1: Setup and initialization', 'info', 'Setup')
+        const fetchResult = phaseResult.fetchResult
+        const outputCount = phaseResult.outputCount
 
-        const fetchResult = await fetchPhase(serviceRegistry, options)
-        timer.phase('PHASE 2: Fetching data in parallel', 'info', 'Fetch')
+        // --- Epilogue (always) ---
+        const epilogueError = await reportEpilogue(serviceRegistry, {
+            isPersistent,
+            dryRun,
+            fetchResult,
+            outputCount,
+            timer,
+            runError,
+        })
+        runError = runError ?? epilogueError
 
-        await refreshPhase(serviceRegistry, options)
-        timer.phase('PHASE 3: Refresh (fusion accounts)', 'info', 'Refresh')
-
-        await processPhase(serviceRegistry, options)
-        timer.phase('PHASE 4: Process (identities, managed accounts, form reconciliation)', 'info', 'Process')
-
-        await uniqueAttributesPhase(serviceRegistry, options)
-        timer.phase('PHASE 5: Unique attributes', 'info', 'Unique attributes')
-
-        const count = await outputPhase(serviceRegistry, options)
-        timer.phase('PHASE 6: Output (send accounts, persist state)', 'info', 'Output')
-
-        await reportPhase(serviceRegistry, fetchResult, timer, options)
-        timer.phase('PHASE 7: Report (fusion report)', 'info', 'Report')
-
-        if (process.env.RECORD_MODE !== 'true') {
+        // --- Cleanup + outcome ---
+        if (!sources.run.isRecordMode) {
             sources.clearFusionAccounts()
         } else {
-            log.info('Fusion accounts cache retained for recording')
+            log.detail({ cache: 'fusion accounts retained for recording' })
         }
-        log.info('Account caches cleared from memory')
+        log.detail({ action: 'account caches cleared from memory' })
 
-        // Report generation consumes analyzed-account slices; clear them after report/output complete.
-        serviceRegistry.fusion.clearAnalyzedAccounts()
-        timer.end(`✓ Account list operation completed successfully - ${count} account(s) processed`)
-    } catch (error) {
-        if (error instanceof ConnectorError) throw error
-        log.crash('Failed to list accounts', error)
+        if (runError) {
+            if (runError instanceof ConnectorError) throw runError
+            if (isPersistent) {
+                log.crash('Failed to list accounts', runError as any)
+            }
+            throw runError
+        }
+
+        const label = dryRun ? 'Dry-run analysis' : 'Account list operation'
+        timer.end(`✓ ${label} completed successfully - ${outputCount ?? 0} account(s) processed`)
     } finally {
-        if (processLockAcquired) {
+        log.stopOperationHeartbeat()
+        if (isPersistent && !serviceRegistry.abortSignal?.aborted) {
             await sources.releaseProcessLock()
         }
     }

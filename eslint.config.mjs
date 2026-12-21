@@ -5,7 +5,7 @@ import jsdoc from 'eslint-plugin-jsdoc'
 
 export default [
     {
-        ignores: ['dist/', 'log-server.js', 'babel.config.cjs', 'jest.config.js'],
+        ignores: ['**/dist/**', 'site/', '.venv/', 'babel.config.cjs', '.agents/skills/'],
     },
     { files: ['**/*.{js,mjs,cjs,ts}'] },
     { languageOptions: { globals: globals.node } },
@@ -16,10 +16,29 @@ export default [
         rules: {
             'no-unused-labels': 'off',
             'no-unused-vars': 'off',
-            '@typescript-eslint/no-unused-vars': ['warn', { argsIgnorePattern: '^_', varsIgnorePattern: '^_' }],
+            '@typescript-eslint/no-unused-vars': ['error', { argsIgnorePattern: '^_', varsIgnorePattern: '^_' }],
+            '@typescript-eslint/naming-convention': [
+                'error',
+                {
+                    selector: 'classProperty',
+                    format: null,
+                    leadingUnderscore: 'forbid',
+                },
+                {
+                    selector: 'classMethod',
+                    format: null,
+                    leadingUnderscore: 'forbid',
+                },
+                {
+                    selector: 'parameterProperty',
+                    format: ['camelCase'],
+                    leadingUnderscore: 'allow',
+                    filter: { regex: '^_', match: true },
+                },
+            ],
             'no-explicit-any': 'off',
             '@typescript-eslint/no-explicit-any': 'off',
-            'no-case-declarations': 'off',
+            'no-case-declarations': 'error',
             'jsdoc/require-jsdoc': 'off',
             'jsdoc/require-param': 'off',
             'jsdoc/require-returns': 'off',
@@ -35,9 +54,13 @@ export default [
     },
     // CommonJS entrypoints and test utilities use require(); keep TypeScript sources on ESM/import style.
     {
-        files: ['**/*.cjs', 'test-data/**/*.js'],
+        files: ['**/*.cjs', 'test-data/**/*.js', 'log-server.js', 'scripts/**/*.{js,cjs}'],
         rules: {
             '@typescript-eslint/no-require-imports': 'off',
+            'jsdoc/check-tag-names': 'off',
+            'jsdoc/no-types': 'off',
         },
     },
 ]
+
+

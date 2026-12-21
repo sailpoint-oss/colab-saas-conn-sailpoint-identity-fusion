@@ -1,0 +1,23 @@
+{
+    "name": "identity-fusion-records-customizer",
+    "version": "2.2.0",
+    "description": "Records Customizer for Identity Fusion NG",
+    "main": "dist/index.js",
+    "scripts": {
+        "clean": "node -e \"const fs = require('fs'); ['dist', 'data'].forEach(d => { if (fs.existsSync(d)) fs.rmSync(d, { recursive: true, force: true }); });\"",
+        "build:records": "node --experimental-strip-types --import ./scripts/register-ts-specifiers.mjs scripts/build-internal-records.mts",
+        "benchmark:internal-records": "node --experimental-strip-types --import ./scripts/register-ts-specifiers.mjs scripts/benchmark-internal-records.mts",
+        "build:code": "npx ncc build ./src/index.ts -o ./dist -m -C && node -e \"const fs = require('fs'); if (fs.existsSync('data')) fs.cpSync('data', 'dist/data', { recursive: true });\"",
+        "build": "npm run build:records && npm run build:code",
+        "prepack-zip": "npm run clean && npm run build",
+        "pack-zip": "spcx package && node scripts/zip-internal-records.mjs"
+    },
+    "dependencies": {
+        "@sailpoint/connector-sdk": "1.2.7"
+    },
+    "devDependencies": {
+        "@types/node": "^24.13.3",
+        "@vercel/ncc": "^0.38.4",
+        "typescript": "~5.5.4"
+    }
+}

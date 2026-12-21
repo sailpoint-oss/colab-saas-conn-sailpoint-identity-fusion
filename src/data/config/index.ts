@@ -1,5 +1,6 @@
-export { defaults, connectorSpecInitialValues } from './defaults'
-export { defaultFusionMaxCandidatesForForm } from './settings/reviewSettings'
-export { getInternalConfigFlat, internalConfig } from './internal'
-export type { FusionConfigBuild } from './types'
+export { runtimeDefaults, connectorSpecInitialValues } from './defaults'
+export { defaultFusionMaxCandidatesForForm, resolveFusionMaxCandidatesForForm } from './settings/reviewSettings'
+export { internalConfig } from './internal'
 export { safeReadConfig } from './readConfig'
+
+

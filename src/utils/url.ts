@@ -3,6 +3,38 @@
  * Centralizes URL construction logic used across the codebase.
  */
 
+/** Fallback tenant segment when baseurl is missing or unparseable. */
+export const UNKNOWN_TENANT_SLUG = 'unknown-tenant'
+
+/**
+ * Derives a filesystem-safe tenant slug from an ISC API base URL.
+ * Uses the first hostname label (e.g. `acme` from `acme.api.identitynow.com`).
+ */
+export function tenantSlugFromBaseurl(baseurl: string | undefined): string {
+    if (!baseurl || typeof baseurl !== 'string' || !baseurl.trim()) {
+        return UNKNOWN_TENANT_SLUG
+    }
+    try {
+        let host = new URL(baseurl.trim()).hostname
+        if (host.startsWith('[') && host.endsWith(']')) {
+            host = host.slice(1, -1)
+        }
+        let segment: string
+        if (host.includes(':')) {
+            segment = host.replace(/[^a-fA-F0-9:._-]+/g, '_').replace(/:/g, '_')
+        } else if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host)) {
+            segment = host.replace(/\./g, '_')
+        } else {
+            const dot = host.indexOf('.')
+            segment = dot === -1 ? host : host.slice(0, dot)
+        }
+        const safe = segment.replace(/[^a-zA-Z0-9._-]+/g, '_')
+        return safe.length > 0 ? safe : UNKNOWN_TENANT_SLUG
+    } catch {
+        return UNKNOWN_TENANT_SLUG
+    }
+}
+
 // ============================================================================
 // UI Origin Helpers
 // ============================================================================
@@ -33,6 +65,19 @@ export function getUIOriginFromBaseUrl(baseUrl: string | undefined): string | un
 }
 
 // ============================================================================
+// Generic Admin URL Builder
+// ============================================================================
+
+function buildAdminUrl(
+    uiOrigin: string | undefined,
+    id: string | undefined,
+    buildPath: (encodedId: string) => string
+): string | undefined {
+    if (!uiOrigin || !id) return undefined
+    return `${uiOrigin}/ui/a/admin/${buildPath(encodeURIComponent(id))}`
+}
+
+// ============================================================================
 // Identity URL Builders
 // ============================================================================
 
@@ -44,10 +89,7 @@ export function getUIOriginFromBaseUrl(baseUrl: string | undefined): string | un
  * @returns The full URL to the identity details page, or undefined if inputs are invalid
  */
 export function buildIdentityUrl(uiOrigin: string | undefined, identityId: string | undefined): string | undefined {
-    if (!uiOrigin || !identityId) return undefined
-
-    const encodedId = encodeURIComponent(identityId)
-    return `${uiOrigin}/ui/a/admin/identities/${encodedId}/details/attributes`
+    return buildAdminUrl(uiOrigin, identityId, (encodedId) => `identities/${encodedId}/details/attributes`)
 }
 
 /**
@@ -57,10 +99,7 @@ export function buildIdentityAccountsUrl(
     uiOrigin: string | undefined,
     identityId: string | undefined
 ): string | undefined {
-    if (!uiOrigin || !identityId) return undefined
-
-    const encodedId = encodeURIComponent(identityId)
-    return `${uiOrigin}/ui/a/admin/identities/${encodedId}/accounts`
+    return buildAdminUrl(uiOrigin, identityId, (encodedId) => `identities/${encodedId}/accounts`)
 }
 
 // ============================================================================
@@ -71,20 +110,14 @@ export function buildIdentityAccountsUrl(
  * Builds a URL to a source's details page in the ISC UI.
  */
 export function buildSourceUrl(uiOrigin: string | undefined, sourceId: string | undefined): string | undefined {
-    if (!uiOrigin || !sourceId) return undefined
-
-    const encodedId = encodeURIComponent(sourceId)
-    return `${uiOrigin}/ui/a/admin/connections/sources/${encodedId}`
+    return buildAdminUrl(uiOrigin, sourceId, (encodedId) => `connections/sources/${encodedId}`)
 }
 
 /**
  * Builds a URL to a source's accounts page in the ISC UI.
  */
 export function buildSourceAccountsUrl(uiOrigin: string | undefined, sourceId: string | undefined): string | undefined {
-    if (!uiOrigin || !sourceId) return undefined
-
-    const encodedId = encodeURIComponent(sourceId)
-    return `${uiOrigin}/ui/a/admin/connections/sources/${encodedId}/accounts`
+    return buildAdminUrl(uiOrigin, sourceId, (encodedId) => `connections/sources/${encodedId}/accounts`)
 }
 
 // ============================================================================
@@ -95,23 +128,20 @@ export function buildSourceAccountsUrl(uiOrigin: string | undefined, sourceId: s
  * Builds a URL to an account's details page in the ISC UI.
  */
 export function buildAccountUrl(uiOrigin: string | undefined, accountId: string | undefined): string | undefined {
-    if (!uiOrigin || !accountId) return undefined
-
-    const encodedId = encodeURIComponent(accountId)
-    return `${uiOrigin}/ui/a/admin/accounts/${encodedId}`
+    return buildAdminUrl(uiOrigin, accountId, (encodedId) => `accounts/${encodedId}`)
 }
 
 /**
- * Builds a URL to a human account in Accounts Management in the ISC UI.
+ * Builds a URL to an account in Accounts Management in the ISC UI.
+ * Machine accounts use `machine-accounts`; every other account uses `human-accounts`.
  */
-export function buildHumanAccountManagementUrl(
+export function buildAccountManagementUrl(
     uiOrigin: string | undefined,
-    accountId: string | undefined
+    accountId: string | undefined,
+    isMachine?: boolean
 ): string | undefined {
-    if (!uiOrigin || !accountId) return undefined
-
-    const encodedId = encodeURIComponent(accountId)
-    return `${uiOrigin}/ui/a/admin/accounts-management/human-accounts/${encodedId}`
+    const segment = isMachine ? 'machine-accounts' : 'human-accounts'
+    return buildAdminUrl(uiOrigin, accountId, (encodedId) => `accounts-management/${segment}/${encodedId}`)
 }
 
 // ============================================================================
@@ -122,10 +152,7 @@ export function buildHumanAccountManagementUrl(
  * Builds a URL to a workflow's details page in the ISC UI.
  */
 export function buildWorkflowUrl(uiOrigin: string | undefined, workflowId: string | undefined): string | undefined {
-    if (!uiOrigin || !workflowId) return undefined
-
-    const encodedId = encodeURIComponent(workflowId)
-    return `${uiOrigin}/ui/a/admin/workflows/${encodedId}`
+    return buildAdminUrl(uiOrigin, workflowId, (encodedId) => `workflows/${encodedId}`)
 }
 
 // ============================================================================
@@ -136,10 +163,7 @@ export function buildWorkflowUrl(uiOrigin: string | undefined, workflowId: strin
  * Builds a URL to a form definition's details page in the ISC UI.
  */
 export function buildFormDefinitionUrl(uiOrigin: string | undefined, formId: string | undefined): string | undefined {
-    if (!uiOrigin || !formId) return undefined
-
-    const encodedId = encodeURIComponent(formId)
-    return `${uiOrigin}/ui/a/admin/forms/${encodedId}`
+    return buildAdminUrl(uiOrigin, formId, (encodedId) => `forms/${encodedId}`)
 }
 
 // ============================================================================
@@ -193,6 +217,8 @@ export interface UrlContext {
     source: (id: string | undefined) => string | undefined
     sourceAccounts: (id: string | undefined) => string | undefined
     account: (id: string | undefined) => string | undefined
+    /** Accounts Management link. `isMachine` selects `machine-accounts`; otherwise `human-accounts`. */
+    accountManagement: (id: string | undefined, isMachine?: boolean) => string | undefined
     humanAccount: (id: string | undefined) => string | undefined
     workflow: (id: string | undefined) => string | undefined
     form: (id: string | undefined) => string | undefined
@@ -208,7 +234,8 @@ export function createUrlContext(baseUrl: string | undefined): UrlContext {
         source: (id) => buildSourceUrl(uiOrigin, id),
         sourceAccounts: (id) => buildSourceAccountsUrl(uiOrigin, id),
         account: (id) => buildAccountUrl(uiOrigin, id),
-        humanAccount: (id) => buildHumanAccountManagementUrl(uiOrigin, id),
+        accountManagement: (id, isMachine) => buildAccountManagementUrl(uiOrigin, id, isMachine),
+        humanAccount: (id) => buildAccountManagementUrl(uiOrigin, id, false),
         workflow: (id) => buildWorkflowUrl(uiOrigin, id),
         form: (id) => buildFormDefinitionUrl(uiOrigin, id),
     }

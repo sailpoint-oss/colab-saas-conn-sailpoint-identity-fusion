@@ -1,0 +1,161 @@
+{
+  "version": 1,
+  "skills": {
+    "apply-code-changes": {
+      "source": "fernando-delosrios-sp/skills",
+      "sourceType": "github",
+      "skillPath": "skills/engineering/apply-code-changes/SKILL.md",
+      "computedHash": "7384a51b8e53fe654478dde26754f1ad0ed5e326fe9766393c965c305ddad953"
+    },
+    "architecture-decision-records": {
+      "source": "fernando-delosrios-sp/skills",
+      "sourceType": "github",
+      "skillPath": "skills/engineering/architecture-decision-records/SKILL.md",
+      "computedHash": "c6c27fd5e60300f4ad1731c37bd31671846de0bc3e14dccb8faedf987e583b1d"
+    },
+    "c4-diagram": {
+      "source": "fernando-delosrios-sp/skills",
+      "sourceType": "github",
+      "skillPath": "skills/engineering/c4-diagram/SKILL.md",
+      "computedHash": "6f4a8af7c5cdf249f49f3954542254949b6b1f741438f4324e635ec6b67e2d7a"
+    },
+    "caveman": {
+      "source": "fernando-delosrios-sp/skills",
+      "sourceType": "github",
+      "skillPath": "skills/productivity/caveman/SKILL.md",
+      "computedHash": "abc323cac26513a9c9cc58f7102737385bdf934382276d1ad4e618aa7d94754a"
+    },
+    "changelog-generator": {
+      "source": "fernando-delosrios-sp/skills",
+      "sourceType": "github",
+      "skillPath": "skills/engineering/changelog-generator/SKILL.md",
+      "computedHash": "38cc7315e028e7e0cb21e09ee32a950882c7bfc335755450d2e5d408b0dcd884"
+    },
+    "code-review": {
+      "source": "fernando-delosrios-sp/skills",
+      "sourceType": "github",
+      "skillPath": "skills/engineering/code-review/SKILL.md",
+      "computedHash": "a217628e57a6ddb6896fdf27bd5108e7e57ca9499c22604d818e49e708366fcd"
+    },
+    "code-simplification": {
+      "source": "fernando-delosrios-sp/skills",
+      "sourceType": "github",
+      "skillPath": "skills/engineering/code-simplification/SKILL.md",
+      "computedHash": "5efdc18bb9524f455dc2e6b6e0a6b9762b9b2b894ea176d49358ae9de12765ca"
+    },
+    "codebase-design": {
+      "source": "fernando-delosrios-sp/skills",
+      "sourceType": "github",
+      "skillPath": "skills/engineering/codebase-design/SKILL.md",
+      "computedHash": "3f7166798446764dbb47b454f26f7e4d345e1242d6fb03a24178f10c2d92974e"
+    },
+    "diagnosing-bugs": {
+      "source": "fernando-delosrios-sp/skills",
+      "sourceType": "github",
+      "skillPath": "skills/engineering/diagnosing-bugs/SKILL.md",
+      "computedHash": "ff9386c1ed49c6349397a4bc1ad3f1fbe873291fa53be1065125f2bd5456a73d"
+    },
+    "domain-modeling": {
+      "source": "fernando-delosrios-sp/skills",
+      "sourceType": "github",
+      "skillPath": "skills/engineering/domain-modeling/SKILL.md",
+      "computedHash": "33c368622524f8a2d42c736dbc3a787b22b916088100d6bca2b827335d4a9d8f"
+    },
+    "gherkin-authoring": {
+      "source": "fernando-delosrios-sp/skills",
+      "sourceType": "github",
+      "skillPath": "skills/engineering/gherkin-authoring/SKILL.md",
+      "computedHash": "e28e9f963b7e44290c737a651469a130c4ed6733ba07a62ed89a4555dfe026a4"
+    },
+    "git-commit": {
+      "source": "fernando-delosrios-sp/skills",
+      "sourceType": "github",
+      "skillPath": "skills/engineering/git-commit/SKILL.md",
+      "computedHash": "71f3d2a300823034f1b6baaab39dc64368d7e96c413d69c6a8b837d2a2d952d0"
+    },
+    "grill-with-docs": {
+      "source": "fernando-delosrios-sp/skills",
+      "sourceType": "github",
+      "skillPath": "skills/engineering/grill-with-docs/SKILL.md",
+      "computedHash": "8ef8d83562c6e7ffe34a7ada4834118a6359beb91258c244d8a4c9a908c649c8"
+    },
+    "grilling": {
+      "source": "fernando-delosrios-sp/skills",
+      "sourceType": "github",
+      "skillPath": "skills/productivity/grilling/SKILL.md",
+      "computedHash": "b1b6ef414bf6ea61e46e450ac8e651ac7416a0d0f8f02b47563a535576ce72b5"
+    },
+    "handoff": {
+      "source": "fernando-delosrios-sp/skills",
+      "sourceType": "github",
+      "skillPath": "skills/productivity/handoff/SKILL.md",
+      "computedHash": "d7960f7cdd010f56d7c6402375d55439322cd6d789e11f86ab90476c6c42e0ee"
+    },
+    "harness-proxy": {
+      "source": "fernando-delosrios-sp/skills",
+      "sourceType": "github",
+      "skillPath": "skills/engineering/harness-proxy/SKILL.md",
+      "computedHash": "fa1841a6a42cc0e72399c7cc80e09c61d6db8a28e6724afd93714444ed4dc5c1"
+    },
+    "improve": {
+      "source": "fernando-delosrios-sp/skills",
+      "sourceType": "github",
+      "skillPath": "skills/engineering/improve/SKILL.md",
+      "computedHash": "960b8ed0807b85d10a37d6082a1cb66c6da7480fc9dadbaf06e10f56c3dda592"
+    },
+    "improve-codebase-architecture": {
+      "source": "fernando-delosrios-sp/skills",
+      "sourceType": "github",
+      "skillPath": "skills/engineering/improve-codebase-architecture/SKILL.md",
+      "computedHash": "f84873899dea410b59809836c656d63347878777e0766902998a701868ad149b"
+    },
+    "openspec-init": {
+      "source": "fernando-delosrios-sp/skills",
+      "sourceType": "github",
+      "skillPath": "skills/engineering/openspec-init/SKILL.md",
+      "computedHash": "ac29d2916b2c28c730f001feb098a7d1b34705727693a68b9de3a304377b5b14"
+    },
+    "plain-and-simple": {
+      "source": "fernando-delosrios-sp/skills",
+      "sourceType": "github",
+      "skillPath": "skills/productivity/plain-and-simple/SKILL.md",
+      "computedHash": "f8a1203f6e14382509c7b0f0e8a65db2a6f86669380367830ef150c08ebb9f28"
+    },
+    "sail": {
+      "source": "fernando-delosrios-sp/sailpoint-utils",
+      "sourceType": "github",
+      "skillPath": "skills/sail/SKILL.md",
+      "computedHash": "4fdae522307e8f9ff9624479dd0949d578f47aa0aacb87b121a5fef2a24763a9"
+    },
+    "setup-matt-pocock-skills": {
+      "source": "fernando-delosrios-sp/skills",
+      "sourceType": "github",
+      "skillPath": "skills/engineering/setup-matt-pocock-skills/SKILL.md",
+      "computedHash": "85321503af121597387916d83660842d1927c9260e00248306a678948f93cc16"
+    },
+    "structured-choices": {
+      "source": "fernando-delosrios-sp/skills",
+      "sourceType": "github",
+      "skillPath": "skills/productivity/structured-choices/SKILL.md",
+      "computedHash": "0a2dbc7bba8edec968f62132b5557a01bfe7ad84c1d6090b95bb836d647fa46a"
+    },
+    "tdd": {
+      "source": "fernando-delosrios-sp/skills",
+      "sourceType": "github",
+      "skillPath": "skills/engineering/tdd/SKILL.md",
+      "computedHash": "fb4946e4555451d4df2b6d911233f53d7a112d15b261f62107e85431455eeff2"
+    },
+    "teach": {
+      "source": "fernando-delosrios-sp/skills",
+      "sourceType": "github",
+      "skillPath": "skills/productivity/teach/SKILL.md",
+      "computedHash": "1aaf296809338bd1b8c96275b9d6b5c9c376e824cbf1a39576b57dfa39e52c5b"
+    },
+    "zoom-out": {
+      "source": "fernando-delosrios-sp/skills",
+      "sourceType": "github",
+      "skillPath": "skills/engineering/zoom-out/SKILL.md",
+      "computedHash": "9f47939ab1b8c7b7b52d67637737045b37c61168ff2eb7abba29bd31bb14bd4b"
+    }
+  }
+}

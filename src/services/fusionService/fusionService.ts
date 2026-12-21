@@ -1,47 +1,94 @@
-import { Account, IdentityDocument } from 'sailpoint-api-client'
-import { StdAccountListOutput, StandardCommand } from '@sailpoint/connector-sdk'
+import { AccountV2025 as Account, IdentityDocument } from 'sailpoint-api-client'
+import { SimpleKey, StdAccountListOutput, StandardCommand } from '@sailpoint/connector-sdk'
 import { FusionConfig, SourceType } from '../../model/config'
-import { LogService, PhaseTimer } from '../logService'
+import { LogService } from '../logService'
 import { FormService } from '../formService'
-import { defaultFusionMaxCandidatesForForm, defaults } from '../../data/config'
 import { IdentityService } from '../identityService'
-import { SourceInfo, SourceService } from '../sourceService'
-import { FusionAccount } from '../../model/account'
-import { attrConcat, AttributeService } from '../attributeService'
+import { SourceService } from '../sourceService'
+import { FusionAccount, FusionAccountKind } from '../../model/account'
+import { IDENTITIES_SOURCE_NAME } from '../../model/fusionAccount'
+import { MappingService } from '../mappingService'
+import { DefinitionService } from '../definitionService'
+import { MatchingService } from '../matchingService'
+import {
+    hasDeferredOnlyCandidateMatches,
+    isRecordMatchingEnabledForSource,
+    logDeferredMatchDiscoveryForReview,
+} from '../matchingService/matchingHelpers'
 import { assert } from '../../utils/assert'
 import { createUrlContext, UrlContext } from '../../utils/url'
-import { mapValuesToArray, forEachBatched, promiseAllBatched, compact, yieldToEventLoop } from './collections'
+import { forEachBatched } from './collections'
 import { FusionDecision } from '../../model/form'
-import { FusionMatch, MatchCandidateType, ScoringService } from '../scoringService'
-import { isExactAttributeMatchScores } from '../scoringService/exactMatch'
 import { SchemaService } from '../schemaService'
-import { FusionReport, FusionReportAccount, FusionReportStats } from './types'
+import { FusionReport, FusionReportAccount as _FusionReportAccount, FusionReportStats } from './types'
+import type { MatchingResultsSnapshot, MatchingResultsSweepSummary } from '../recordingService/matchingResultsSnapshot'
+import { FusionReportBlend } from '../../model/fusionReportBlend'
 import {
-    buildIdentityConflictWarningsFromMap,
-    buildMinimalFusionReportAccount,
-    fusionReportMatchCandidateAccountFields,
-    getFusionIdentityConflictTrackingKey,
-    mapScoreReportsForFusionReport,
-} from './fusionReportHelpers'
-import { AttributeOperations } from '../attributeService/types'
+    batchProcess,
+    getManagedAccountsBatchSize,
+    getManagedAccountEventLoopYieldEvery,
+    getFusionParallelBatchSize,
+} from './collections'
+import { yieldToEventLoop, forEachIterableChunked } from '../../utils/yieldToEventLoop'
+import { measureMs } from '../../utils/measureMs'
 import {
-    buildManagedAccountKey,
-    getManagedAccountKeyFromAccount,
-    normalizeCompositeManagedAccountKey,
-} from '../../model/managedAccountKey'
-import { coerceBoolean, hasValue, readString, trimStr } from '../../utils/safeRead'
+    buildFusionReport,
+    buildMatchingResultsSnapshot as buildMatchingResultsSnapshotFromState,
+} from './fusionReportBuilder'
+import { skipBlendHistoryKeysForDecisionAccountId } from './helpers'
+import { ManagedAccountAnalysisRecorder } from './managedAccountAnalysisRecorder'
+import { AggregationTracker } from '../../model/aggregationTracker'
+import { logFusionDecisionApplied } from './decisionLogging'
+
+import { AttributeOperations } from '../definitionService/types'
+import { getManagedAccountKeyFromAccount, isCompositeManagedAccountKey } from '../../model/managedAccountKey'
+import { addFusionAccountLinkedKeysToIndex, isManagedAccountLinkedInFusion } from '../../model/managedAccountLink'
+import { StatusEntitlement } from '../../model/statusEntitlement'
+import { trimStr } from '../../utils/safeRead'
+import { resolveManagedAccountIscIdForReport } from './reportAccountResolver'
+import { IdentityProcessor } from './identityProcessor'
+import { CorrelationManager } from '../correlationManager'
+import { DecisionProcessor } from './decisionProcessor'
+import { MatchOutcomeDispatcher, MatchSweepMode, MatchSweepOptions } from '../matchingService/matchOutcomeDispatcher'
+import { sourceHasReviewers, sourceShouldEnterMatchScoring } from '../matchingService/reviewerAvailability'
+import { AccountAssembly } from '../accountAssembly'
+import { FusionRun } from '../../model/fusionRun'
+import { FusionAttribute } from '../../data/schema'
+import { getManagedAccountSnapshotKey } from '../../utils/velocityAccountSnapshot'
 
 // ============================================================================
 // FusionService Class
 // ============================================================================
 
-type ManagedAccountAnalysisContext = {
-    account: Account
-    fusionAccount: FusionAccount
-    sourceInfo: SourceInfo | undefined
-    sourceType: SourceType
-    fusionIdentityComparisons: number
-    hasIdentityBackedMatches: boolean
+const MAX_LOGGED_SOURCE_NAMES = 20
+const UNCORRELATED_SWEEP_CHUNK_SIZE = 4_096
+
+/**
+ * Formats managed source names for a single aggregated log line.
+ *
+ * @param names - Managed source names to list
+ * @returns Quoted, comma-separated names, truncated with a remainder count when long
+ */
+function formatSourceNameList(names: string[]): string {
+    const shown = names.slice(0, MAX_LOGGED_SOURCE_NAMES).map((name) => `"${name}"`)
+    const remaining = names.length - shown.length
+    return remaining > 0 ? `${shown.join(', ')} (+${remaining} more)` : shown.join(', ')
+}
+
+export interface FusionServiceDeps {
+    readonly config: FusionConfig
+    readonly log: LogService
+    readonly identities: IdentityService
+    readonly sources: SourceService
+    readonly forms: FormService
+    readonly mappingService: MappingService
+    readonly definitionService: DefinitionService
+    readonly matchingService: MatchingService
+    readonly schemas: SchemaService
+    readonly run: FusionRun
+    readonly commandType?: StandardCommand
+    readonly shouldCaptureReportData?: boolean
+    readonly isAggregationMode?: boolean
 }
 
 /**
@@ -50,131 +97,159 @@ type ManagedAccountAnalysisContext = {
  * All data structures are passed in as parameters.
  */
 export class FusionService {
-    private fusionIdentityMap: Map<string, FusionAccount> = new Map()
-    private fusionAccountMap: Map<string, FusionAccount> = new Map()
-    // Managed accounts with matches (forms created for review)
-    private matchAccounts: FusionAccount[] = []
-    // Minimal report data for deferred matches against current-run unmatched candidates
-    private deferredMatchReportData: FusionReportAccount[] = []
-    // Minimal report data for non-matches (avoids holding full FusionAccount objects)
-    private analyzedNonMatchReportData: FusionReportAccount[] = []
-    // Accounts where form creation failed (excessive candidates or runtime error)
-    private failedMatchingAccounts: FusionReportAccount[] = []
-    // Correlated identities seen with more than one Fusion account in the same run
-    private conflictingFusionIdentityAccounts: Map<string, Map<string, string>> = new Map()
-    private _reviewersBySourceId: Map<string, Set<FusionAccount>> = new Map()
-    private _sourcesWithoutReviewers: Set<string> = new Set()
+    private identityProcessor: IdentityProcessor
+    public correlationManager: CorrelationManager
+    public decisionProcessor: DecisionProcessor
+    public matchOutcomeDispatcher!: MatchOutcomeDispatcher
+    public accountAssembly: AccountAssembly
+    public config: FusionConfig
+    public log: LogService
+    public identities: IdentityService
+    public sources: SourceService
+    public forms: FormService
+    private mappingService: MappingService
+    private definitionService: DefinitionService
+    public matchingService: MatchingService
+    public schemas: SchemaService
+    public run: FusionRun
 
-    private readonly sourcesByName: Map<string, SourceInfo> = new Map()
-    private readonly reset: boolean
+    private get dispatcher(): MatchOutcomeDispatcher {
+        assert(this.matchOutcomeDispatcher, 'MatchOutcomeDispatcher has not been wired to FusionService')
+        return this.matchOutcomeDispatcher
+    }
+
+    private readonly resetAccounts: boolean
+    private readonly resetForms: boolean
     private readonly reportAttributes: string[]
-    private readonly urlContext: UrlContext
+    public readonly urlContext: UrlContext
     private readonly deleteEmpty: boolean
-    private readonly pendingDisableOperations: Set<Promise<void>> = new Set()
     /** Cached set of configured source names — built once in the constructor (config is immutable). */
-    private readonly configSourceNames: Set<string>
+    public readonly configSourceNames: Set<string>
     public readonly fusionOwnerIsGlobalReviewer: boolean
+    /** Owner ids resolved once per aggregation; shared by fetch, refresh, and reviewer setup. */
+    private globalOwnerIdentityIdsCache: string[] | undefined
     public readonly fusionReportOnAggregation: boolean
-    public newManagedAccountsCount: number = 0
-    public identitiesProcessedCount: number = 0
-    private readonly managedAccountsBatchSize: number
     public readonly commandType?: StandardCommand
-    /** Connector operation name (e.g. `custom:dryrun`) — used when SDK commandType alone is ambiguous. */
-    private readonly operationContext?: string
-    private readonly currentRunUnmatchedFusionNativeIdentitiesBySource: Map<string, Set<string>> = new Map()
-    /**
-     * Identity IDs that were auto-assigned via exact match in the current `processManagedAccounts` run.
-     * Used to skip already-claimed identities during subsequent managed account scoring when
-     * `fusionMergingExactMatch` is enabled, preventing duplicate assignments or spurious form creation.
-     */
-    private readonly autoAssignedIdentityIds: Set<string> = new Set()
-    /** Per analyzed managed-account fusion object: how many identity comparisons ran (for report rows). */
-    private readonly fusionIdentityComparisonsByAccount = new WeakMap<FusionAccount, number>()
-    /** Accumulates Match scoring duration within a single managed-account analysis pass. */
-    private currentRunMatchScoringMs = 0
-    /**
-     * One-shot index of all account keys already linked in loaded Fusion rows.
-     * Built once at the start of processManagedAccounts and cleared after the correlated pre-pass
-     * so isCorrelatedManagedAccountLinkedInFusion can do O(1) lookups instead of O(A+I) scans.
-     */
-    private _linkedAccountKeyIndex: Set<string> | undefined
-
+    /** When true, report data should be captured even during aggregation (legacy constructor flag). */
+    private readonly shouldCaptureReportData: boolean
+    /** Runtime flag set by setupPhase — when false, correlation-on-aggregation is suppressed. */
     // ------------------------------------------------------------------------
     // Constructor
     // ------------------------------------------------------------------------
 
     /**
-     * @param config - Fusion configuration
-     * @param log - Logger instance
-     * @param identities - Identity service for identity lookups and correlation
-     * @param sources - Source service for accessing source accounts and config
-     * @param forms - Form service for creating and managing review forms
-     * @param attributes - Attribute service for mapping and generating attributes
-     * @param scoring - Scoring service for Match similarity scoring
-     * @param schemas - Schema service for attribute schema lookups
-     * @param commandType - The current SDK command type (e.g. StdAccountList)
-     * @param operationContext - Handler operation name from the connector (e.g. `custom:dryrun`)
+     * @param deps - Collaborators and run context for fusion operations
      */
-    constructor(
-        private config: FusionConfig,
-        private log: LogService,
-        private identities: IdentityService,
-        private sources: SourceService,
-        private forms: FormService,
-        private attributes: AttributeService,
-        private scoring: ScoringService,
-        private schemas: SchemaService,
-        commandType?: StandardCommand,
-        operationContext?: string
-    ) {
+    constructor(deps: FusionServiceDeps) {
+        const {
+            config,
+            log,
+            identities,
+            sources,
+            forms,
+            mappingService,
+            definitionService,
+            matchingService,
+            schemas,
+            run,
+            commandType,
+            shouldCaptureReportData,
+            isAggregationMode,
+        } = deps
+        this.config = config
+        this.log = log
+        this.identities = identities
+        this.sources = sources
+        this.forms = forms
+        this.mappingService = mappingService
+        this.definitionService = definitionService
+        this.matchingService = matchingService
+        this.schemas = schemas
+        this.run = run
         FusionAccount.configure(config)
         this.configSourceNames = new Set(config.sources.map((s) => s.name))
-        this.reset = config.reset
+        this.accountAssembly = new AccountAssembly({
+            run: this.run,
+            sources: this.sources,
+            mappingService: this.mappingService,
+            definitionService: this.definitionService,
+            log: this.log,
+            config: this.config,
+            commandType,
+            isAggregationMode: isAggregationMode ?? false,
+            buildFusionBlend: (fa, account) => this.buildFusionBlend(fa, account),
+        })
+        this.correlationManager = new CorrelationManager(config, log, this.sources, this.identities, () =>
+            this.accountAssembly.isAggregationAccountListMode()
+        )
+        this.identityProcessor = new IdentityProcessor(config, log, this.run, {
+            identities: this.identities,
+            configSourceNames: this.configSourceNames,
+            accountAssembly: this.accountAssembly,
+            correlationManager: this.correlationManager,
+            getTracker: () => this.run.getTracker(),
+        })
+        this.decisionProcessor = new DecisionProcessor(config, log, this.run, {
+            forms: this.forms,
+            identities: this.identities,
+            correlationManager: this.correlationManager,
+            definitionService: this.definitionService,
+            mappingService: this.mappingService,
+            accountAssembly: this.accountAssembly,
+            sources: this.sources,
+        })
+        this.resetAccounts = config.resetAccounts
+        this.resetForms = config.resetForms
         this.fusionOwnerIsGlobalReviewer = config.fusionOwnerIsGlobalReviewer ?? false
         this.fusionReportOnAggregation = config.fusionReportOnAggregation ?? false
         this.reportAttributes = config.fusionFormAttributes ?? []
         this.urlContext = createUrlContext(config.baseurl)
+        this.run.analysisRecorder = new ManagedAccountAnalysisRecorder({
+            log: this.log,
+            tracker: () => this.requireTracker(),
+            urlContext: this.urlContext,
+            reportAttributes: this.reportAttributes,
+            sourcesByName: this.run.sourcesByName,
+            config: this.config,
+            sources: this.sources,
+            run: this.run,
+            shouldCaptureReportData: () => this.shouldCaptureManagedAccountReportData(),
+        })
         this.commandType = commandType
-        this.operationContext = operationContext
+        this.shouldCaptureReportData = shouldCaptureReportData ?? false
+        this.run.setDisableOperationFactory(async (account) => {
+            if (!this.accountAssembly.isAggregationAccountListMode()) {
+                return
+            }
+            try {
+                await this.fireDisableOperation(account)
+            } catch (error) {
+                const message = error instanceof Error ? error.message : String(error)
+                this.log.warn(
+                    `Disable operation failed for account ${account.name} [${account.sourceName}]: ${message}`
+                )
+            }
+        })
         this.deleteEmpty = config.deleteEmpty
-        this.managedAccountsBatchSize = config.managedAccountsBatchSize ?? defaults.managedAccountsBatchSize
     }
 
     /**
-     * Fusion/identity phases use Promise.all batches; each task runs a large synchronous preamble
-     * before its first await. Capping concurrency avoids stacking tens of accounts on one turn.
+     * Runs the provided function over items in bounded concurrent batches, logging progress.
+     * Kept on FusionService so external callers (e.g. DecisionProcessor) do not need to
+     * import batching utilities directly.
      */
-    private fusionParallelBatchSize(): number {
-        return Math.max(1, Math.min(this.managedAccountsBatchSize, 12))
-    }
-
-    /**
-     * Yield at most this often while draining the managed-account queue (in addition to per-phase yields).
-     * ScoringService already yields every 100 identity comparisons, so the outer loop does not need to
-     * yield as frequently. 25 accounts per outer yield reduces setImmediate overhead without sacrificing
-     * event-loop responsiveness for the SDK keep-alive and logger flush paths.
-     */
-    private managedAccountEventLoopYieldEvery(): number {
-        return Math.max(1, Math.min(this.managedAccountsBatchSize, 25))
-    }
-
-    /**
-     * Runtime commandType is not always populated by host environments.
-     * Treat the standard account-list operation context as aggregation mode.
-     */
-    private isAggregationAccountListMode(): boolean {
-        return this.commandType === StandardCommand.StdAccountList || this.operationContext === 'accountList'
-    }
 
     /**
      * Populate match / deferred / non-match report slices during managed-account analysis.
-     * SDKs may report `commandType` as account list for custom commands; `custom:dryrun` must still capture slices.
+     * Dry-run and Fusion report capture via `run.isDryRunMode` without `fusionReportOnAggregation`.
      */
     private shouldCaptureManagedAccountReportData(): boolean {
         return (
+            this.run.isRecordMode ||
+            this.run.isDryRunMode ||
             this.fusionReportOnAggregation ||
-            !this.isAggregationAccountListMode() ||
-            this.operationContext === 'custom:dryrun'
+            !this.accountAssembly.isAggregationAccountListMode() ||
+            this.shouldCaptureReportData
         )
     }
 
@@ -183,34 +258,79 @@ export class FusionService {
     // ------------------------------------------------------------------------
 
     /**
-     * Checks if the reset flag is enabled in configuration.
+     * Checks if the account reset flag is enabled in configuration.
      *
-     * @returns true if a full reset was requested
+     * @returns true when Fusion accounts should be cleared on the next aggregation
      */
-    public isReset(): boolean {
-        return this.reset
+    public isResetAccounts(): boolean {
+        return this.resetAccounts
     }
 
     /**
-     * Retrieves a fusion identity from the in-memory map by ISC identity ID.
+     * Checks if the form reset flag is enabled in configuration.
+     *
+     * @returns true when Fusion review forms should be deleted on the next aggregation
+     */
+    public isResetForms(): boolean {
+        return this.resetForms
+    }
+
+    /**
+     * Retrieves a Fusion identity from the in-memory map by ISC identity ID.
+     * A Fusion identity is a Fusion account that became an identity.
      *
      * @param identityId - The ISC identity ID to look up
-     * @returns The fusion account for this identity, or undefined if not found
+     * @returns The Fusion account for this identity, or undefined if not found
      */
     public getFusionIdentity(identityId: string): FusionAccount | undefined {
-        return this.fusionIdentityMap.get(identityId)
+        return this.run.getFusionIdentity(identityId)
     }
 
     /**
-     * Disable the reset flag in the source configuration
+     * Sets the AggregationTracker instance to record report state.
      */
-    public async disableReset(): Promise<void> {
+    public setTracker(tracker: AggregationTracker): void {
+        this.run.setTracker(tracker)
+    }
+
+    /** Returns the active AggregationTracker, crashing when unset. */
+    private requireTracker(): AggregationTracker {
+        const t = this.run.getTracker()
+        this.log.assert(!!t, 'AggregationTracker has not been set on FusionRun')
+        if (!t) {
+            this.log.crash('AggregationTracker has not been set on FusionRun')
+        }
+        return t!
+    }
+
+    /**
+     * Disable the account reset flag in the source configuration.
+     * Also clears the legacy `reset` connector attribute when present.
+     */
+    public async disableResetAccounts(): Promise<void> {
         const { fusionSourceId } = this.sources
+        await this.sources.patchSourceConfig(
+            fusionSourceId,
+            '/connectorAttributes/resetAccounts',
+            false,
+            'FusionService>disableResetAccounts'
+        )
         await this.sources.patchSourceConfig(
             fusionSourceId,
             '/connectorAttributes/reset',
             false,
-            'FusionService>disableReset'
+            'FusionService>disableResetAccounts>legacyReset'
+        )
+    }
+
+    /** Disable the form reset flag in the source configuration. */
+    public async disableResetForms(): Promise<void> {
+        const { fusionSourceId } = this.sources
+        await this.sources.patchSourceConfig(
+            fusionSourceId,
+            '/connectorAttributes/resetForms',
+            false,
+            'FusionService>disableResetForms'
         )
     }
 
@@ -246,27 +366,26 @@ export class FusionService {
     /**
      * Pre-process all fusion accounts from sources.
      * Loads fusion accounts from the platform, builds FusionAccount instances, and registers them
-     * in the internal maps (fusionIdentityMap / fusionAccountMap) via setFusionAccount.
+     * in the internal maps (identity-linked Fusion account map / fusionAccountMap) via setFusionAccount.
      *
      * @returns Empty array (registration is done via setFusionAccount; return kept for API consistency)
      */
     public async preProcessFusionAccounts(): Promise<FusionAccount[]> {
         const { fusionAccounts } = this.sources
-        const startedAt = Date.now()
-        this.log.info(
-            `Pre-processing fusion accounts: loading ${fusionAccounts.length} fusion account record(s) from sources and registering them for fusion`
-        )
+        this.log.detail({
+            action: 'pre-processing fusion accounts',
+            count: fusionAccounts.length,
+        })
         const results: FusionAccount[] = []
         await forEachBatched(fusionAccounts, async (x: Account) => {
             const fusionAccount = FusionAccount.fromFusionAccount(x)
             this.setFusionAccount(fusionAccount)
             results.push(fusionAccount)
         })
-        this.log.info(
-            `Fusion account pre-process finished: ${results.length} account(s) loaded and registered | SECTION DURATION ${PhaseTimer.formatElapsed(
-                Date.now() - startedAt
-            )}`
-        )
+        this.log.detail({
+            action: 'fusion account pre-process finished',
+            count: results.length,
+        })
         return results
     }
 
@@ -280,48 +399,42 @@ export class FusionService {
      * - Phase 4: processManagedAccounts processes only what remains (uncorrelated accounts)
      *
      * Each fusion account processes in parallel using Promise.all, but all share the same
-     * work queue (this.sources.managedAccountsById). As accounts are matched, they're
+     * work queue (this.run.managedAccountsById). As accounts are matched, they're
      * deleted from the queue via addManagedAccountLayer.
      *
      * Memory Optimization:
      * - No snapshot or copy is made of managedAccountsById
      * - All parallel operations work with the direct reference
      * - Deletions physically remove accounts from memory as they're processed
+     * - Raw accounts are streamed straight from the fetch cache iterator in bounded
+     *   batches without materializing a full `Account[]` or accumulating a results array
      *
-     * @returns Processed fusion accounts
+     * @returns Number of fusion accounts processed
      */
-    public async processFusionAccounts(): Promise<FusionAccount[]> {
-        const { fusionAccounts } = this.sources
-        const startedAt = Date.now()
-        const total = fusionAccounts.length
-        const batchSize = this.fusionParallelBatchSize()
-        const totalBatches = total === 0 ? 0 : Math.ceil(total / batchSize)
-        const logEveryBatch = totalBatches <= 25 ? 1 : Math.ceil(totalBatches / 20)
-        let batchIndex = 0
-        this.log.info(
-            `Processing fusion accounts: for each of ${total} fusion account(s), match managed accounts from the work queue and build fusion layers`
-        )
-        const results = await promiseAllBatched(
-            fusionAccounts,
+    public async processFusionAccounts(): Promise<number> {
+        const fusionAccountCount = this.sources.fusionAccountCount
+        this.log.detail({
+            action: 'processing fusion accounts',
+            count: fusionAccountCount,
+        })
+        const onProgress =
+            fusionAccountCount === 0
+                ? undefined
+                : (completed: number) => this.log.setProgress(completed, fusionAccountCount, 'refreshed')
+
+        const processed = await forEachBatched(
+            this.sources.fusionAccountValues(),
             async (x: Account) => {
-                return await this.processFusionAccount(x)
+                await this.processFusionAccount(x)
             },
-            batchSize,
-            (processed, ttl) => {
-                batchIndex++
-                if (batchIndex === 1 || batchIndex % logEveryBatch === 0 || processed === ttl) {
-                    this.log.info(
-                        `Fusion accounts progress: ${processed}/${ttl} processed | RUN ELAPSED ${PhaseTimer.formatElapsed(Date.now() - startedAt)}`
-                    )
-                }
-            }
+            getFusionParallelBatchSize(this.config),
+            onProgress
         )
-        this.log.info(
-            `Fusion accounts phase finished: ${results.length} fusion account(s) processed (managed accounts matched and layered) | SECTION DURATION ${PhaseTimer.formatElapsed(
-                Date.now() - startedAt
-            )}`
-        )
-        return results
+        this.log.detail({
+            action: 'fusion accounts phase finished',
+            count: processed,
+        })
+        return processed
     }
 
     /**
@@ -335,111 +448,26 @@ export class FusionService {
      * (some can be created from Identity documents), and those would otherwise retain stale values.
      */
     public reconcilePendingFormState(): void {
-        // Single source of truth: forms.pendingCandidateIdentityIds and
-        // forms.pendingReviewUrlsByCandidateId are populated from pending form instance
-        // data (fetchFormData) and from forms created in the current run (createFusionForm).
-        // Union both so async URL population or definition-only candidate resolution still restores status.
-        const pendingCandidateIds = this.forms.pendingCandidateIdentityIds
-        const { pendingReviewUrlsByReviewerId } = this.forms
-        const pendingReviewUrlsByCandidateId = this.forms.pendingReviewUrlsByCandidateId ?? new Map<string, string[]>()
-        const candidateIdsNeedingStatus = new Set<string>(pendingCandidateIds)
-        for (const id of pendingReviewUrlsByCandidateId.keys()) {
-            candidateIdsNeedingStatus.add(id)
-        }
-
-        // Clear stale transient state for ALL accounts we may output.
-        // Some accounts can be keyed in fusionAccountMap (e.g. missing/blank identityId or uncorrelated),
-        // and would otherwise retain stale values forever.
-        for (const account of this.fusionAccountMap.values()) {
-            account.removeStatus('candidate')
-            account.clearFusionReviews()
-        }
-        for (const identity of this.fusionIdentityMap.values()) {
-            identity.removeStatus('candidate')
-            identity.clearFusionReviews()
-        }
-
-        // Re-apply candidate status for identities that are candidates on active pending forms
-        for (const identityId of candidateIdsNeedingStatus) {
-            const identity = this.fusionIdentityMap.get(identityId)
-            if (identity) {
-                identity.addStatus('candidate')
-            }
-        }
-
-        // Re-apply pending reviewer URLs for identities that are recipients of active pending forms
-        for (const [reviewerId, urls] of pendingReviewUrlsByReviewerId.entries()) {
-            const reviewer = this.fusionIdentityMap.get(reviewerId)
-            if (!reviewer || !urls?.length) continue
-            for (const url of urls) {
-                reviewer.addFusionReview(url)
-            }
-        }
-
-        // Fusion accounts keyed by nativeIdentity can still carry identityId; reconcile those too.
-        for (const account of this.fusionAccountMap.values()) {
-            const iid = account.identityId
-            if (!iid || !candidateIdsNeedingStatus.has(iid)) continue
-            account.addStatus('candidate')
-        }
-
-        // Sync the in-memory Sets back into each account's attribute bag so that
-        // _attributeBag.current['statuses'] / ['reviews'] reflect the mutations above.
-        // Without this, anything reading fusionAccount.attributes between now and
-        // getISCAccount (attribute mapping, report generation, etc.) would see stale values.
-        for (const account of this.fusionAccountMap.values()) {
-            account.syncCollectionAttributesToBag()
-        }
-        for (const identity of this.fusionIdentityMap.values()) {
-            identity.syncCollectionAttributesToBag()
-        }
+        this.decisionProcessor.reconcilePendingFormState()
     }
 
     /**
-     * Refresh pending form data and reconcile transient candidate/reviewer output state.
+     * Refresh pending form data and reconcile transient candidate/reviewer output state
+     * for the single account being processed.
      *
-     * Used by single-account operations before serializing ISC account output.
+     * Single-account operations (create/read/enable/disable) handle one identity at a time,
+     * but the shared form/decision state can carry transient 'candidate' and reviewer
+     * 'reviews' entries from other accounts processed in the same lifecycle. Before
+     * serializing the ISC account output, this method:
+     * 1. Re-fetches the latest pending form instances via {@link FusionForms.fetchFormData}
+     *    so the current account's pending decisions are reflected.
+     * 2. Calls {@link reconcilePendingFormState} to drop stale 'candidate' / 'reviews'
+     *    entries (which may reference accounts not present in this run) and
+     *    rebuild them from the currently-known pending (unanswered) form instances,
+     *    so the serialized output only references the account being returned.
      */
     public async normalizePendingFormStateForOutput(): Promise<void> {
-        this.log.info('Normalizing pending form state for output (candidates + reviewer links)')
-        await this.forms.fetchFormData()
-        this.reconcilePendingFormState()
-    }
-
-    /**
-     * Refresh unique attributes for all fusion accounts and identities in batches.
-     */
-    public async refreshUniqueAttributes(): Promise<void> {
-        const batchSize = this.managedAccountsBatchSize
-        const allAccounts = [...this.fusionAccounts, ...this.fusionIdentities]
-        const total = allAccounts.length
-        const totalBatches = total === 0 ? 0 : Math.ceil(total / batchSize)
-        const logEveryBatch = totalBatches <= 25 ? 1 : Math.ceil(totalBatches / 20)
-        const startedAt = Date.now()
-        this.log.info(
-            `Unique-attribute generation: refreshing uniqueness for ${total} fusion and identity-backed account(s), ${totalBatches} batch(es) of up to ${batchSize}`
-        )
-        let batchIndex = 0
-        while (allAccounts.length > 0) {
-            batchIndex += 1
-            const batch = allAccounts.splice(0, batchSize)
-            const batchStarted = Date.now()
-            await Promise.all(batch.map((account) => this.attributes.refreshUniqueAttributes(account)))
-            const done = total - allAccounts.length
-            if (batchIndex === 1 || batchIndex % logEveryBatch === 0 || allAccounts.length === 0) {
-                this.log.info(
-                    `Unique-attribute generation progress: ${done}/${total} account(s) done — batch ${batchIndex}/${totalBatches} ` +
-                        `| LAST BATCH ${PhaseTimer.formatElapsed(Date.now() - batchStarted)} | RUN ELAPSED ${PhaseTimer.formatElapsed(
-                            Date.now() - startedAt
-                        )}`
-                )
-            }
-        }
-        this.log.info(
-            `Unique-attribute generation finished: uniqueness refreshed for ${total} account(s) | SECTION DURATION ${PhaseTimer.formatElapsed(
-                Date.now() - startedAt
-            )}`
-        )
+        await this.decisionProcessor.normalizePendingFormStateForOutput()
     }
 
     /**
@@ -460,7 +488,7 @@ export class FusionService {
      * account's normal attribute values.
      *
      * Work Queue Integration:
-     * addManagedAccountLayer receives the direct reference to this.sources.managedAccountsById,
+     * addManagedAccountLayer receives the direct reference to this.run.managedAccountsById,
      * which is the shared work queue. As accounts are matched and processed, they're deleted
      * from the queue to prevent duplicate processing in later phases.
      *
@@ -480,123 +508,324 @@ export class FusionService {
         const { refreshMapping, refreshDefinition, resetDefinition } = attributeOperations
         const fusionAccount = FusionAccount.fromFusionAccount(account)
         this.log.debug(
-            `Pre-processing fusion account: ${fusionAccount.name} (${account.nativeIdentity}), ` +
+            `Pre-processing fusion account: ${fusionAccount.name} (${fusionAccount.managedKey}), ` +
                 `identityId=${fusionAccount.identityId ?? 'none'}, disabled=${fusionAccount.disabled}, uncorrelated=${fusionAccount.uncorrelated}`
         )
 
-        assert(this.sources.managedAccountsById, 'Managed accounts have not been loaded')
+        assert(this.run.managedAccountsById, 'Managed accounts have not been loaded')
 
-        // Use for...of instead of forEach for better performance
-        let isReviewer = false
-        for (const sourceId of fusionAccount.listReviewerSources()) {
-            this.setReviewerForSource(fusionAccount, sourceId)
-            isReviewer = true
-        }
-        if (isReviewer) {
-            this.populateReviewerFusionReviewsFromPending(fusionAccount)
-        }
+        let mergeDecision: FusionDecision | undefined
+        let skipBlendHistoryForManagedKeys: ReadonlySet<string> | undefined
+        const accountIdsBefore = fusionAccount.accountIdsSet.size
+        let queueEntriesScanned = 0
 
-        let authorizedLinkDecision: FusionDecision | undefined
-        // Apply the identity layer whenever the fusion account references an identity and we have
-        // that document in scope. Platform `uncorrelated` on the fusion Account means pending
-        // managed-account correlation work, not "ignore the identity" — skipping the layer left
-        // stale account.name (e.g. managed native id) as the hosting label and broke identity-
-        // backed display attributes when originSource/baseline implied identity origin.
-        if (account.identityId) {
-            const identityId = account.identityId
-            const identity = this.identities.getIdentityById(identityId)
-            if (identity) {
-                fusionAccount.addIdentityLayer(identity)
-            }
+        const preludeMs = await measureMs(async () => {
+            this.applyReviewerLayersToFusionAccount(fusionAccount)
+            mergeDecision = this.applyIdentityLayerForFusionAccount(fusionAccount)
+            skipBlendHistoryForManagedKeys = skipBlendHistoryKeysForDecisionAccountId(mergeDecision?.account.id)
+            await this.setOriginIdentityInScopeIfNeeded(fusionAccount, originIdentityInScope)
+            await this.setLinkedFusionIdentityInScopeIfNeeded(fusionAccount)
+        })
+        this.log.recordRefreshSubStep('prelude', preludeMs)
 
-            authorizedLinkDecision = this.forms.getFusionAssignmentDecision(identityId)
-            if (authorizedLinkDecision) {
-                fusionAccount.addFusionDecisionLayer(authorizedLinkDecision)
-            }
-            this.log.debug(`Applied identity layer for ${fusionAccount.name}: identityId=${identityId}`)
-        }
-
-        // Replayed link-to-existing assignment already records a decision history line; do not append
-        // the generic "Associated managed account …" for that same managed key (persisted accounts
-        // list can lag identity until the next account write).
-        let skipAssociationHistoryForManagedKeys: ReadonlySet<string> | undefined
-        if (authorizedLinkDecision && !authorizedLinkDecision.newIdentity) {
-            const rawKey = trimStr(authorizedLinkDecision.account.id) ?? ''
-            const normalized = normalizeCompositeManagedAccountKey(rawKey)
-            if (normalized) {
-                skipAssociationHistoryForManagedKeys = new Set([normalized])
-            }
-        }
-
-        // Identity-origin accounts: record whether the origin identity is still in scope
-        // so the orphan decision in addManagedAccountLayer can include them.
-        // When a caller has already computed this (e.g. single-account rebuild), use the provided value.
-        if (fusionAccount.fromIdentity && fusionAccount.originIdentityInScope === undefined) {
-            const originIdentityId = fusionAccount.originAccountId ?? fusionAccount.identityId
-            const inScope =
-                originIdentityId && originIdentityInScope !== undefined
-                    ? originIdentityInScope
-                    : originIdentityId
-                      ? this.identities.hasIdentityInScope(originIdentityId)
-                      : false
-            fusionAccount.setOriginIdentityInScope(inScope)
-        }
-
-        // Pass direct reference to work queue - deletions will remove processed accounts
-        // No snapshot or copy needed: JavaScript's event loop ensures atomic operations
-        fusionAccount.addManagedAccountLayer(
-            this.sources.managedAccountsById,
-            this.sources.managedAccountsByIdentityId,
-            this.sources.managedAccountsAllById,
-            this.shouldPruneDeletedManagedAccounts(),
-            true,
-            skipAssociationHistoryForManagedKeys
-        )
-        this.log.debug(
-            `Applied managed account layer for ${fusionAccount.name}: ` +
-                `${fusionAccount.accountIdsSet.size} account(s), ${fusionAccount.missingAccountIdsSet.size} missing`
-        )
+        const managedLayerMs = await measureMs(async () => {
+            const hasEligibleAlwaysRecalculate = this.definitionService.hasEligibleAlwaysRecalculate(fusionAccount)
+            await this.accountAssembly.addManagedAccountLayer(fusionAccount, {
+                addBlendHistory: true,
+                skipBlendHistoryForManagedKeys,
+                onQueueScan: (entriesExamined) => {
+                    queueEntriesScanned += entriesExamined
+                },
+                forceAttributeRefresh: this.config.forceAttributeRefresh,
+                refreshMapping,
+                refreshDefinition,
+                resetDefinition,
+                hasEligibleAlwaysRecalculate,
+                requireLiveSourceSnapshots:
+                    this.config.forceAttributeRefresh ||
+                    refreshMapping ||
+                    refreshDefinition ||
+                    resetDefinition ||
+                    hasEligibleAlwaysRecalculate,
+            })
+        })
+        this.log.recordRefreshSubStep('managedLayer', managedLayerMs, {
+            queueEntriesScanned,
+            managedAccountsBlended: Math.max(0, fusionAccount.accountIdsSet.size - accountIdsBefore),
+        })
 
         await yieldToEventLoop()
 
-        if (!resetDefinition) {
-            await this.attributes.registerUniqueAttributes(fusionAccount)
-        }
+        const uniqueRegisterMs = await measureMs(async () => {
+            if (!resetDefinition) {
+                await this.definitionService.registerUniqueAttributes(fusionAccount)
+            }
+        })
+        this.log.recordRefreshSubStep('uniqueRegister', uniqueRegisterMs)
 
         fusionAccount.setNeedsRefresh(
-            fusionAccount.needsRefresh || refreshDefinition || refreshMapping || this.config.forceAttributeRefresh
+            fusionAccount.needsRefresh ||
+                resetDefinition ||
+                refreshDefinition ||
+                refreshMapping ||
+                this.config.forceAttributeRefresh
         )
         fusionAccount.setNeedsReset(resetDefinition)
+        this.applyPromoteMainAccountWhenOriginMissing(fusionAccount)
 
-        this.attributes.mapAttributes(fusionAccount)
-        await this.attributes.refreshNormalAttributes(fusionAccount)
-        this.attributes.refreshReverseCorrelationAttributes(fusionAccount)
+        let defineStats: { definitionsEvaluated: number; definitionsSkipped: number } | undefined
+        await this.accountAssembly.applyAttributeProcessing(fusionAccount, {
+            onDefineStats: (stats) => {
+                defineStats = {
+                    definitionsEvaluated: stats.evaluated,
+                    definitionsSkipped: stats.skipped,
+                }
+            },
+            onSubStep: (step, ms) => {
+                if (step === 'map') {
+                    this.log.recordRefreshSubStep('map', ms)
+                    return
+                }
+                this.log.recordRefreshSubStep('normalDefine', ms, defineStats)
+            },
+        })
 
-        // Per-source correlation for missing accounts during aggregation
-        await this.applyPerSourceCorrelationIfNeeded(fusionAccount, authorizedLinkDecision)
+        const correlationMs = await measureMs(async () => {
+            await this.correlationManager.applyPerSourceCorrelationIfNeeded(fusionAccount, mergeDecision)
+        })
+        this.log.recordRefreshSubStep('correlation', correlationMs)
 
-        // Sync _uncorrelated flag with actual _missingAccountIds state so that
-        // setFusionAccount routes the account to the correct map (fusionIdentityMap
-        // vs fusionAccountMap). Without this, optimistic correlations from
-        // correlatePerSource leave _uncorrelated stale.
-        fusionAccount.updateCorrelationStatus()
+        const finalizeMs = await measureMs(async () => {
+            this.finalizeProcessedFusionAccount(fusionAccount)
+        })
+        this.log.recordRefreshSubStep('finalize', finalizeMs)
+        this.log.incrementRefreshAccountsProcessed()
+
+        return fusionAccount
+    }
+
+    private applyReviewerLayersToFusionAccount(fusionAccount: FusionAccount): void {
+        const reviewerSources = fusionAccount.collections.actions.listReviewerSources()
+        reviewerSources.forEach((sourceId) => this.setReviewerForSource(fusionAccount, sourceId))
+        if (reviewerSources.length > 0) {
+            this.populateReviewerFusionReviewsFromPending(fusionAccount)
+        }
+    }
+
+    private applyIdentityLayerForFusionAccount(fusionAccount: FusionAccount): FusionDecision | undefined {
+        // Platform `uncorrelated` means pending managed-account work, not "ignore identity".
+        if (!fusionAccount.identityId) return undefined
+
+        const { identityId } = fusionAccount
+        const identity = this.identities.getIdentityById(identityId)
+        if (identity) {
+            fusionAccount.addIdentityLayer(identity)
+        }
+        // Identity ID is already on _identityInfo from factory; no re-registration needed here.
+
+        const mergeDecision = this.forms.getFusionMergeDecision(identityId)
+        if (mergeDecision) {
+            fusionAccount.layers.addFusionDecisionLayer(mergeDecision)
+            logFusionDecisionApplied(this.log, mergeDecision, 'merged')
+        }
+        this.log.debug(`Applied identity layer for ${fusionAccount.name}: identityId=${identityId}`)
+        return mergeDecision
+    }
+
+    /**
+     * While the Processing Control toggle is on, point `mainAccount` at the first live managed
+     * account when the origin is not a current contributor, and clear it when the origin is a
+     * current contributor again. Runs after the managed-account layer and before Map.
+     */
+    private applyPromoteMainAccountWhenOriginMissing(fusionAccount: FusionAccount): void {
+        if (this.config.promoteMainAccountWhenOriginMissing !== true) return
+
+        const originAbsent = this.originIsNotCurrentContributor(fusionAccount)
+        if (originAbsent === undefined) return
+
+        const next = originAbsent ? this.firstLiveManagedAccountKey(fusionAccount) : undefined
+        const previous = trimStr(fusionAccount.getStringAttribute(FusionAttribute.MainAccount))
+        if (previous === next) return
+
+        if (next) {
+            fusionAccount.attributes[FusionAttribute.MainAccount] = next
+        } else {
+            delete fusionAccount.attributes[FusionAttribute.MainAccount]
+        }
+        fusionAccount.setNeedsRefresh(true)
+        fusionAccount.collections.addHistoryMessage(
+            `Set mainAccount from ${previous ?? 'unset'} to ${next ?? 'cleared'}`
+        )
+    }
+
+    /**
+     * Managed-origin absence is the origin key missing from `accounts` after blend and prune.
+     * Identity-origin absence is a resolved out-of-scope origin. Unresolved scope is not absence.
+     */
+    private originIsNotCurrentContributor(fusionAccount: FusionAccount): boolean | undefined {
+        if (fusionAccount.fromIdentity) {
+            if (fusionAccount.originIdentityInScope === true) return false
+            if (fusionAccount.originIdentityInScope === false) return true
+            return undefined
+        }
+        const originKey = fusionAccount.originAccountId
+        if (!originKey) return true
+        return !fusionAccount.accountIdsSet.has(originKey)
+    }
+
+    /**
+     * First managed-source account still linked, in configured source order, then blend order
+     * within a source. The identity bag is not a candidate. Snapshot order is used when this
+     * run materialized managed snapshots; otherwise linked account keys are ordered the same way.
+     */
+    private firstLiveManagedAccountKey(fusionAccount: FusionAccount): string | undefined {
+        const linked = fusionAccount.accountIdsSet
+        const identityId = trimStr(fusionAccount.identityId)
+        if (this.hasMaterializedManagedSnapshots(fusionAccount)) {
+            return this.firstLinkedSnapshotKey(fusionAccount, linked, identityId)
+        }
+        return this.firstLinkedAccountKey(fusionAccount, linked, identityId)
+    }
+
+    private hasMaterializedManagedSnapshots(fusionAccount: FusionAccount): boolean {
+        for (const [sourceName, snapshots] of fusionAccount.attributeBag.sources) {
+            if (sourceName === IDENTITIES_SOURCE_NAME) continue
+            if (snapshots.length > 0) return true
+        }
+        return false
+    }
+
+    private firstLinkedSnapshotKey(
+        fusionAccount: FusionAccount,
+        linked: ReadonlySet<string>,
+        identityId: string | undefined
+    ): string | undefined {
+        const sources = fusionAccount.attributeBag.sources
+        const ordered: string[] = []
+        const seen = new Set<string>()
+        const pushSource = (sourceName: string): void => {
+            if (sourceName === IDENTITIES_SOURCE_NAME || seen.has(sourceName)) return
+            seen.add(sourceName)
+            for (const snapshot of sources.get(sourceName) ?? []) {
+                const key = getManagedAccountSnapshotKey(snapshot)
+                if (!this.isLiveManagedAccountKey(key, linked, identityId)) continue
+                ordered.push(key)
+            }
+        }
+
+        for (const sourceConfig of this.config.sources ?? []) {
+            pushSource(sourceConfig.name)
+        }
+        for (const sourceName of sources.keys()) {
+            pushSource(sourceName)
+        }
+        return ordered[0]
+    }
+
+    private firstLinkedAccountKey(
+        fusionAccount: FusionAccount,
+        linked: ReadonlySet<string>,
+        identityId: string | undefined
+    ): string | undefined {
+        const keysBySource = new Map<string, string[]>()
+        const sourceSeen: string[] = []
+        for (const key of linked) {
+            if (!this.isLiveManagedAccountKey(key, linked, identityId)) continue
+            const sourceName = this.sourceNameForManagedKey(fusionAccount, key) ?? ''
+            const keys = keysBySource.get(sourceName)
+            if (keys) {
+                keys.push(key)
+            } else {
+                keysBySource.set(sourceName, [key])
+                sourceSeen.push(sourceName)
+            }
+        }
+
+        const ordered: string[] = []
+        const emitted = new Set<string>()
+        for (const sourceConfig of this.config.sources ?? []) {
+            const keys = keysBySource.get(sourceConfig.name)
+            if (!keys) continue
+            ordered.push(...keys)
+            emitted.add(sourceConfig.name)
+        }
+        for (const sourceName of sourceSeen) {
+            if (emitted.has(sourceName)) continue
+            ordered.push(...(keysBySource.get(sourceName) ?? []))
+        }
+        return ordered[0]
+    }
+
+    private isLiveManagedAccountKey(key: string, linked: ReadonlySet<string>, identityId: string | undefined): boolean {
+        if (!key || !linked.has(key) || !isCompositeManagedAccountKey(key)) return false
+        if (identityId && key === identityId) return false
+        return true
+    }
+
+    private sourceNameForManagedKey(fusionAccount: FusionAccount, key: string): string | undefined {
+        return (
+            trimStr(fusionAccount.collections.managedAccountInfo.get(key)?.source.name) ??
+            trimStr(this.run.getManagedAccountInfo(key)?.sourceName)
+        )
+    }
+
+    private async setOriginIdentityInScopeIfNeeded(
+        fusionAccount: FusionAccount,
+        originIdentityInScope?: boolean
+    ): Promise<void> {
+        if (!fusionAccount.fromIdentity || fusionAccount.originIdentityInScope !== undefined) return
+
+        const originIdentityId = fusionAccount.originAccountId ?? fusionAccount.identityId
+        if (!originIdentityId) return
+
+        const inScope =
+            originIdentityInScope !== undefined
+                ? originIdentityInScope
+                : await this.identities.resolveOriginIdentityInScope(
+                      originIdentityId,
+                      this.identities.getIdentityById(originIdentityId)
+                  )
+        fusionAccount.setOriginIdentityInScope(inScope)
+    }
+
+    private async setLinkedFusionIdentityInScopeIfNeeded(fusionAccount: FusionAccount): Promise<void> {
+        if (fusionAccount.fromIdentity || fusionAccount.linkedFusionIdentityInScope !== undefined) return
+
+        const identityId = trimStr(fusionAccount.identityId)
+        if (!identityId) return
+
+        const inScope = this.identities.hasIdentityInScope(identityId)
+            ? true
+            : await this.identities.isIdentityInScope(identityId)
+        fusionAccount.setLinkedFusionIdentityInScope(inScope)
+    }
+
+    private finalizeProcessedFusionAccount(fusionAccount: FusionAccount): void {
+        // Sync _uncorrelated with _missingAccountIds so setFusionAccount routes to the correct map.
+        fusionAccount.updateCorrelationStatus(
+            this.accountAssembly.isAggregationAccountListMode()
+                ? undefined
+                : () => this.log.recordCorrelatedActionGranted()
+        )
 
         this.log.debug(
             `Completed processing fusion account: ${fusionAccount.name}, ` +
                 `needsRefresh=${fusionAccount.needsRefresh}, sources=[${fusionAccount.sources.join(', ')}]`
         )
 
-        this.setFusionAccount(fusionAccount)
+        this.accountAssembly.registerFusionAccount(fusionAccount)
 
-        // Explicitly deplete the identity work queue so processIdentities skips
-        // this identity without relying solely on the fusionIdentityMap.has() guard.
-        // Mirrors how addManagedAccountLayer removes from managedAccountsById.
+        // Deplete the identity work queue so processIdentities skips this identity without map-only guards.
         const claimedIdentityId = fusionAccount.identityId
         if (claimedIdentityId) {
             this.identities.deleteIdentity(claimedIdentityId)
         }
 
-        return fusionAccount
+        // Deplete the raw fetch cache entry-by-entry so the hydrated FusionAccount and its raw
+        // Account payload do not coexist in memory. Recording keeps the cache intact for snapshots.
+        if (!this.run.isRecordMode && fusionAccount.managedKey) {
+            this.sources.deleteFusionAccount(fusionAccount.managedKey)
+        }
     }
 
     // ------------------------------------------------------------------------
@@ -604,97 +833,11 @@ export class FusionService {
     // ------------------------------------------------------------------------
 
     /**
-     * Apply per-source correlation logic for missing accounts on a fusion account.
-     *
-     * Groups missing accounts by source and applies the correlation strategy
-     * configured for each source:
-     * - `correlate`: Direct API correlation (PATCH /identityId)
-     * - `reverse`: Set the dedicated Fusion attribute to the first missing account name
-     * - `none`: Skip correlation
-     *
-     * `authorizedLinkDecision` (link-to-existing form outcome): when managed-account metadata is
-     * missing for the assigned account id, `decision.account.sourceName` supplies the source for
-     * the correlate check so aggregation still PATCHes when that source is `correlationMode: correlate`.
-     * All other missing rows still follow `getManagedAccountInfo` + per-source mode only.
-     */
-    private async correlatePerSource(
-        fusionAccount: FusionAccount,
-        authorizedLinkDecision?: FusionDecision,
-        forceDirectCorrelation: boolean = false
-    ): Promise<void> {
-        const missingIds = fusionAccount.missingAccountIds
-        const canDirectCorrelate = Boolean(fusionAccount.identityId)
-
-        const directCorrelateIds: string[] = []
-
-        for (const accountId of missingIds) {
-            const info = fusionAccount.getManagedAccountInfo(accountId)
-            if (!info) {
-                this.log.debug(
-                    `Skipping per-source correlation for missing managed key "${accountId}" on ${fusionAccount.name}: source context not available`
-                )
-                continue
-            }
-
-            const sourceConfig = this.sources.getSourceConfig(info.source.name)
-            const mode = sourceConfig?.correlationMode ?? 'none'
-
-            if (mode === 'correlate') {
-                if (canDirectCorrelate) {
-                    directCorrelateIds.push(accountId)
-                }
-            }
-            // mode === 'reverse' and 'none': skip (reverse correlation is handled via refreshReverseCorrelationAttributes)
-        }
-
-        // Recovery path: if decision payload has source context but account metadata is missing
-        // from the managed-account map, still include that assigned key for direct correlation.
-        if (authorizedLinkDecision && !authorizedLinkDecision.newIdentity && canDirectCorrelate) {
-            const assignedKey = authorizedLinkDecision.account.id
-            const assignedSource = authorizedLinkDecision.account.sourceName
-            if (
-                assignedKey &&
-                assignedSource &&
-                missingIds.includes(assignedKey) &&
-                !fusionAccount.getManagedAccountInfo(assignedKey) &&
-                (this.sources.getSourceConfig(assignedSource)?.correlationMode ?? 'none') === 'correlate' &&
-                !directCorrelateIds.includes(assignedKey)
-            ) {
-                directCorrelateIds.push(assignedKey)
-            }
-        }
-
-        // Direct correlation
-        if (directCorrelateIds.length > 0) {
-            await this.identities.correlateAccounts(fusionAccount, directCorrelateIds)
-        } else if (forceDirectCorrelation && canDirectCorrelate && missingIds.length > 0) {
-            this.log.debug(
-                `No per-source direct-correlation targets for ${fusionAccount.name}; forcing direct correlation for ${missingIds.length} missing account(s) due to explicit correlated action`
-            )
-            await this.identities.correlateAccounts(fusionAccount, [...missingIds])
-        }
-    }
-
-    /**
-     * Apply per-source correlation only during account-list aggregation when there are missing accounts.
-     */
-    private async applyPerSourceCorrelationIfNeeded(
-        fusionAccount: FusionAccount,
-        authorizedLinkDecision?: FusionDecision
-    ): Promise<void> {
-        if (!this.isAggregationAccountListMode()) return
-        if (fusionAccount.missingAccountIdsSet.size === 0) return
-        await this.correlatePerSource(fusionAccount, authorizedLinkDecision)
-    }
-
-    /**
      * Run per-source correlation for missing accounts (direct PATCH and/or reverse attributes).
      * Use when correlation must run outside account-list aggregation (e.g. correlate entitlement action).
      */
     public async correlateMissingAccountsPerSource(fusionAccount: FusionAccount): Promise<void> {
-        if (fusionAccount.missingAccountIdsSet.size === 0) return
-        await this.correlatePerSource(fusionAccount, undefined, true)
-        fusionAccount.updateCorrelationStatus()
+        await this.correlationManager.correlateMissingAccountsPerSource(fusionAccount)
     }
 
     // ------------------------------------------------------------------------
@@ -703,258 +846,36 @@ export class FusionService {
 
     /**
      * Process all identities.
-     *
-     * This is Phase 3 of the work queue depletion process:
-     * - Phase 1: fetchFormData removes accounts with pending form decisions
-     * - Phase 2: processFusionAccounts removes accounts belonging to existing fusion accounts
-     * - Phase 3: processIdentities (this method) removes accounts belonging to identities
-     * - Phase 4: processManagedAccounts processes only what remains (uncorrelated accounts)
-     *
-     * For identities that don't have a corresponding fusion account yet, this creates a
-     * fusion account from the identity and attaches any managed accounts that belong to it.
-     * Matched accounts are deleted from the work queue.
-     *
-     * @returns Fusion accounts for identities that did not already have one
+     * Delegates to IdentityProcessor.
      */
     public async processIdentities(): Promise<FusionAccount[]> {
-        const { identities } = this.identities
-        this.identitiesProcessedCount = identities.length
-        const startedAt = Date.now()
-        const total = identities.length
-        const batchSize = this.fusionParallelBatchSize()
-        const totalBatches = total === 0 ? 0 : Math.ceil(total / batchSize)
-        const logEveryBatch = totalBatches <= 25 ? 1 : Math.ceil(totalBatches / 20)
-        let batchIndex = 0
-        this.log.info(
-            `Processing identity documents: creating or merging fusion accounts for ${total} ISC identity document(s)`
-        )
-        const results = await promiseAllBatched(
-            identities,
-            (x) => this.processIdentity(x),
-            batchSize,
-            (processed, ttl) => {
-                batchIndex++
-                if (batchIndex === 1 || batchIndex % logEveryBatch === 0 || processed === ttl) {
-                    this.log.info(
-                        `Identity documents progress: ${processed}/${ttl} processed | RUN ELAPSED ${PhaseTimer.formatElapsed(Date.now() - startedAt)}`
-                    )
-                }
-            }
-        )
-        const { managedSources } = this.sources
-        managedSources.forEach((source) => {
-            this.sourcesByName.set(source.name, source)
-        })
-
-        if (this.fusionOwnerIsGlobalReviewer) {
-            const globalOwnerIds = await this.sources.fetchGlobalOwnerIdentityIds()
-            for (const reviewerId of globalOwnerIds) {
-                const reviewer = this.fusionIdentityMap.get(reviewerId)
-                if (reviewer) {
-                    managedSources.forEach((source) => {
-                        this.setReviewerForSource(reviewer, source.id!)
-                    })
-                    this.populateReviewerFusionReviewsFromPending(reviewer)
-                }
-            }
-        }
-        this.log.info(
-            `Identity documents phase finished: ${identities.length} identity document(s) processed (fusion accounts created or updated from identities) | SECTION DURATION ${PhaseTimer.formatElapsed(
-                Date.now() - startedAt
-            )}`
-        )
-        return compact(results)
+        const results = await this.identityProcessor.processIdentities()
+        await this.initializeSourceReviewers()
+        return results
     }
 
     /**
      * Process a single identity.
-     *
-     * Creates a fusion account from an identity document if one doesn't already exist.
-     * This handles identities that don't have a pre-existing fusion account record.
-     *
-     * Before creating a new baseline account, checks whether an existing Fusion account
-     * in fusionAccountMap or fusionIdentityMap already covers this identity's managed
-     * accounts. This prevents a competing duplicate baseline account from being created
-     * when an ISC identity is destroyed and recreated (e.g. after a display-attribute
-     * change triggers identity recreation), which would otherwise cause the original
-     * Fusion account to be orphaned and a new one to lose all generated unique attributes.
-     *
-     * Work Queue Integration:
-     * Passes direct reference to the work queue so managed accounts belonging to this
-     * identity can be matched and removed from the queue, preventing duplicate processing.
-     *
-     * @param identity - Identity document from the platform
-     * @returns The fusion account produced, or undefined if identity was skipped or already had one
+     * Delegates to IdentityProcessor.
      */
     public async processIdentity(identity: IdentityDocument): Promise<FusionAccount | undefined> {
-        const { fusionDisplayAttribute, fusionIdentityAttribute } = this.schemas
-        const identityId = identity.id
-
-        if (!this.fusionIdentityMap.has(identityId)) {
-            // Check whether an existing Fusion account already covers this identity's managed
-            // accounts before creating a new baseline. This handles two scenarios:
-            //   1. An uncorrelated account in fusionAccountMap (e.g. previously unmatched from
-            //      a managed account that now belongs to this identity).
-            //   2. A stale account in fusionIdentityMap whose identity was destroyed and recreated
-            //      (old identityId no longer maps to a live ISC identity, but the Fusion account
-            //      still holds references to the managed accounts now correlated to this identity).
-            const existingAccount = this.findFusionAccountByIdentityManagedAccounts(identity)
-            if (existingAccount) {
-                this.log.debug(
-                    `Reusing existing Fusion account ${existingAccount.nativeIdentity} for identity ` +
-                        `${identity.name} (${identityId}) - prevents duplicate baseline creation`
-                )
-                // Remove from whichever map currently holds it
-                if (this.fusionAccountMap.get(existingAccount.nativeIdentity) === existingAccount) {
-                    this.fusionAccountMap.delete(existingAccount.nativeIdentity)
-                } else {
-                    for (const [staleId, fa] of this.fusionIdentityMap.entries()) {
-                        if (fa === existingAccount) {
-                            this.fusionIdentityMap.delete(staleId)
-                            break
-                        }
-                    }
-                }
-                // Update identity reference; refresh mapping/normal defs but preserve unique attrs
-                existingAccount.addIdentityLayer(identity)
-                existingAccount.setNeedsRefresh(true)
-                // Register under the new identity ID so callers (e.g. getFusionIdentity) can find it
-                this.fusionIdentityMap.set(identityId, existingAccount)
-                this.log.debug(
-                    `Re-registered existing Fusion account under new identity: ${identity.name} (${identityId})`
-                )
-                return existingAccount
-            }
-
-            const fusionAccount = FusionAccount.fromIdentity(identity)
-            this.log.debug(`Processing new identity: ${identity.name} (${identityId})`)
-            fusionAccount.addIdentityLayer(identity)
-            // New fusion accounts should regenerate unique attributes even when
-            // mapping pre-populates those fields, so uniqueness is enforced.
-            fusionAccount.setNeedsReset(true)
-            // New identity accounts originate from an identity that is in scope by definition.
-            fusionAccount.setOriginIdentityInScope(true)
-
-            assert(this.sources.managedAccountsById, 'Managed accounts have not been loaded')
-            // Pass direct reference to work queue - deletions will remove processed accounts
-            fusionAccount.addManagedAccountLayer(
-                this.sources.managedAccountsById,
-                this.sources.managedAccountsByIdentityId,
-                this.sources.managedAccountsAllById,
-                this.shouldPruneDeletedManagedAccounts()
-            )
-
-            this.attributes.mapAttributes(fusionAccount)
-            await this.attributes.refreshNormalAttributes(fusionAccount)
-            this.attributes.refreshReverseCorrelationAttributes(fusionAccount)
-
-            fusionAccount.attributes[fusionDisplayAttribute] =
-                identity.attributes?.[fusionDisplayAttribute] ?? identity.name
-            fusionAccount.attributes[fusionIdentityAttribute] = identityId
-
-            // Key generation deferred until getISCAccount
-            this.setFusionAccount(fusionAccount)
-            this.log.debug(`Registered identity as fusion account: ${identity.name} (${identityId})`)
-            return fusionAccount
-        }
-        return undefined
+        return this.identityProcessor.processIdentity(identity)
     }
 
     /**
-     * Finds an existing Fusion account whose managed accounts overlap with the given
-     * identity's managed source accounts.
-     *
-     * Searches fusionAccountMap first (uncorrelated accounts), then fusionIdentityMap
-     * (accounts that may be keyed under a stale/destroyed identity ID).
-     * Called from processIdentity to avoid creating a duplicate baseline account when
-     * an ISC identity is recreated with a new ID.
-     */
-    private findFusionAccountByIdentityManagedAccounts(identity: IdentityDocument): FusionAccount | undefined {
-        const sourceNames = this.configSourceNames
-        const identityAccountIds = new Set<string>(
-            (identity.accounts ?? [])
-                .filter((a) => sourceNames.has(a.source?.name ?? ''))
-                .map((a) =>
-                    buildManagedAccountKey({
-                        sourceId: a.source?.id,
-                        nativeIdentity: readString(a, 'nativeIdentity'),
-                    })
-                )
-                .filter((value): value is string => Boolean(value))
-        )
-        if (identityAccountIds.size === 0) return undefined
-
-        // Check uncorrelated accounts first
-        for (const account of this.fusionAccountMap.values()) {
-            let found = false
-            for (const id of account.accountIds) {
-                if (identityAccountIds.has(id)) {
-                    found = true
-                    break
-                }
-            }
-            if (!found) {
-                for (const id of account.missingAccountIds) {
-                    if (identityAccountIds.has(id)) {
-                        found = true
-                        break
-                    }
-                }
-            }
-            if (found) return account
-        }
-
-        // Check for accounts from stale identity IDs (identity was destroyed and recreated)
-        for (const [existingIdentityId, account] of this.fusionIdentityMap.entries()) {
-            if (existingIdentityId === identity.id) continue
-            let found = false
-            for (const id of account.accountIds) {
-                if (identityAccountIds.has(id)) {
-                    found = true
-                    break
-                }
-            }
-            if (!found) {
-                for (const id of account.missingAccountIds) {
-                    if (identityAccountIds.has(id)) {
-                        found = true
-                        break
-                    }
-                }
-            }
-            if (found) return account
-        }
-
-        return undefined
-    }
-
-    /**
-     * Process all fusion identity decisions (new identity).
-     * Candidate status is handled by processFusionAccounts, since pending form
-     * candidates are always existing fusion accounts.
+     * Process queued Fusion identity decisions, including authorized merges that
+     * were not applied during refresh because no persisted Fusion account existed.
      *
      * @returns The fusion accounts produced by the new identity decisions
      */
     public async processFusionIdentityDecisions(): Promise<FusionAccount[]> {
-        const { fusionIdentityDecisions } = this.forms
-        const startedAt = Date.now()
-        this.log.info(
-            `Processing fusion identity decisions: applying ${fusionIdentityDecisions.length} reviewer form decision(s) (new identity or merge into existing)`
-        )
-
-        const results = await promiseAllBatched(fusionIdentityDecisions, (x) => this.processFusionIdentityDecision(x))
-        this.log.info(
-            `Fusion identity decisions phase finished: ${fusionIdentityDecisions.length} decision(s) applied | SECTION DURATION ${PhaseTimer.formatElapsed(
-                Date.now() - startedAt
-            )}`
-        )
-        return compact(results)
+        return this.decisionProcessor.processFusionIdentityDecisions()
     }
 
     /**
-     * Processes a single fusion identity decision (reviewer form response).
-     * Creates a new fusion identity for "new identity" decisions, or merges
-     * into an existing one for "authorized" decisions.
+     * Processes a single Fusion identity decision (reviewer form response).
+     * Creates a new Fusion identity (a Fusion account that became an identity) for
+     * "new identity" decisions, or merges into an existing one for "authorized" decisions.
      *
      * For record/orphan source types, "new identity" (toggle true) means "no match":
      * - record: registers unique attributes but does not output as ISC account
@@ -964,138 +885,7 @@ export class FusionService {
      * @returns The fusion account produced or updated, or undefined if the decision was skipped
      */
     public async processFusionIdentityDecision(fusionDecision: FusionDecision): Promise<FusionAccount | undefined> {
-        const sourceType = fusionDecision.sourceType ?? SourceType.Authoritative
-        let selectedIdentity: IdentityDocument | undefined
-
-        // Enrich submitter and selected identity display names for user-facing output:
-        // - FusionAccount history strings (created here) use decision.submitter.name/email
-        // - Fusion report decisions section prefers decision.identityName/submitter.name when present
-        const submitterId = fusionDecision.submitter?.id
-        if (submitterId) {
-            const hasSubmitterLabel = Boolean(fusionDecision.submitter?.name || fusionDecision.submitter?.email)
-            if (!hasSubmitterLabel) {
-                try {
-                    const cached = this.identities.getIdentityById(submitterId)
-                    // Only make live API calls during real aggregation; customReport is read-only analysis.
-                    const identity = this.isAggregationAccountListMode()
-                        ? (cached ?? (await this.identities.fetchIdentityById(submitterId)))
-                        : cached
-                    const label = identity?.displayName || identity?.name
-                    if (label) {
-                        fusionDecision.submitter.name = label
-                    }
-                } catch {
-                    // Best-effort: fall back to submitterId if fetch fails
-                }
-            }
-        }
-
-        // Prefer identity display name over ID in reports when identityName is missing.
-        if (fusionDecision.identityId && !fusionDecision.identityName) {
-            try {
-                const cached = this.identities.getIdentityById(fusionDecision.identityId)
-                // In account-list aggregation, rely on candidate account identity fields;
-                // if not cached, skip identity-layer retrieval.
-                const identity = cached
-                selectedIdentity = identity
-                const label = identity?.displayName || identity?.name
-                if (label) {
-                    fusionDecision.identityName = label
-                }
-            } catch {
-                // Best-effort: leave identityName undefined if fetch fails
-            }
-        }
-
-        // Any reviewer "authorized" action already records a user-facing decision message.
-        // Suppress the generic "Associated managed account ..." history line for all of them,
-        // even when identityId is missing (edge-case form payloads).
-        const isAuthorizedDecision = !fusionDecision.newIdentity
-        const existingIdentityAccount =
-            isAuthorizedDecision && fusionDecision.identityId
-                ? this.fusionIdentityMap.get(fusionDecision.identityId)
-                : undefined
-        const fusionAccount = existingIdentityAccount ?? FusionAccount.fromFusionDecision(fusionDecision)
-        this.log.debug(
-            `${existingIdentityAccount ? 'Reusing' : 'Created'} fusion account from decision: ` +
-                `${fusionDecision.account.name} [${fusionDecision.account.sourceName}], ` +
-                `newIdentity=${fusionDecision.newIdentity}, sourceType=${sourceType}`
-        )
-
-        // For authorized decisions (including synthetic perfect-match automatic assignment),
-        // hydrate the selected identity so per-source direct correlation can execute now.
-        if (isAuthorizedDecision && fusionDecision.identityId) {
-            if (!selectedIdentity) {
-                try {
-                    const cachedForDecision = this.identities.getIdentityById(fusionDecision.identityId)
-                    // Only make live API calls during real aggregation; customReport is read-only analysis.
-                    selectedIdentity = this.isAggregationAccountListMode()
-                        ? (cachedForDecision ?? (await this.identities.fetchIdentityById(fusionDecision.identityId)))
-                        : cachedForDecision
-                } catch {
-                    // Best-effort: if identity fetch fails, continue without immediate correlation.
-                }
-            }
-            if (selectedIdentity) {
-                fusionAccount.addIdentityLayer(selectedIdentity)
-            }
-        }
-
-        // Only new-identity decisions should force a full reset. Authorized decisions
-        // must preserve immutable mapped fields (for example display/account name).
-        fusionAccount.setNeedsReset(Boolean(fusionDecision.newIdentity))
-        fusionAccount.addFusionDecisionLayer(fusionDecision)
-        const suppressAssociationHistoryForAuthorizedDecision = isAuthorizedDecision
-        fusionAccount.addManagedAccountLayer(
-            this.sources.managedAccountsById,
-            this.sources.managedAccountsByIdentityId,
-            this.sources.managedAccountsAllById,
-            this.shouldPruneDeletedManagedAccounts(),
-            !suppressAssociationHistoryForAuthorizedDecision
-        )
-        this.attributes.mapAttributes(fusionAccount)
-        await this.attributes.refreshNormalAttributes(fusionAccount)
-        this.attributes.refreshReverseCorrelationAttributes(fusionAccount)
-
-        // Authorized decisions update/merge an existing identity-backed fusion account in-place.
-        if (isAuthorizedDecision) {
-            await this.applyPerSourceCorrelationIfNeeded(fusionAccount, fusionDecision)
-            fusionAccount.updateCorrelationStatus()
-            this.setFusionAccount(fusionAccount)
-        }
-
-        // New-identity decisions branch by source policy: record keeps uniqueness reservation only,
-        // orphan may queue disable action, authoritative emits a new fusion account.
-        if (fusionDecision.newIdentity) {
-            if (sourceType === SourceType.Record) {
-                this.log.debug(
-                    `Record no-match decision for ${fusionDecision.account.name}, registering unique attributes only`
-                )
-                await this.attributes.registerUniqueAttributes(fusionAccount)
-                return undefined
-            }
-            if (sourceType === SourceType.Orphan) {
-                this.log.debug(`Orphan no-match decision for ${fusionDecision.account.name}, dropping`)
-                const sourceInfo = this.sourcesByName.get(fusionDecision.account.sourceName)
-                if (sourceInfo?.config?.disableNonMatchingAccounts) {
-                    const decisionManagedKey = trimStr(fusionDecision.account.id) ?? ''
-                    const managedAccount = decisionManagedKey
-                        ? this.sources.managedAccountsById.get(decisionManagedKey)
-                        : undefined
-                    if (managedAccount) {
-                        this.queueDisableOperation(managedAccount)
-                    }
-                }
-                return undefined
-            }
-            // authoritative (default): register as new fusion account
-            this.setFusionAccount(fusionAccount)
-            this.log.debug(
-                `Registered decision account as fusion account: ${fusionDecision.account.name} ` +
-                    `[${fusionDecision.account.sourceName}] (key ${fusionDecision.account.id})`
-            )
-        }
-        return fusionAccount
+        return this.decisionProcessor.processFusionIdentityDecision(fusionDecision)
     }
 
     // ------------------------------------------------------------------------
@@ -1103,15 +893,15 @@ export class FusionService {
     // ------------------------------------------------------------------------
 
     /**
-     * Process all managed accounts.
+     * Process all managed accounts from the work queue.
      *
-     * This is Phase 4 (final phase) of the work queue depletion process:
+     * This is Phase 4 of the work queue depletion process:
      * - Phase 1: fetchFormData removes accounts with pending form decisions
      * - Phase 2: processFusionAccounts removes accounts belonging to existing fusion accounts
      * - Phase 3: processIdentities removes accounts belonging to identities
      * - Phase 4: processManagedAccounts (this method) processes ONLY what remains
      *
-     * At this point, the work queue (this.sources.managedAccountsById) contains ONLY
+     * At this point, the work queue (this.run.managedAccountsById) contains ONLY
      * uncorrelated accounts that don't belong to any existing fusion account or identity.
      * These are the truly new accounts that need Match review.
      *
@@ -1122,222 +912,149 @@ export class FusionService {
      *
      * Memory Efficiency:
      * - Uses per-phase snapshots to avoid iterator invalidation while work-queue entries are removed
-     * - Configurable batch size (managedAccountsBatchSize, default 50) limits concurrent in-flight objects
+     * - Configurable batch size (managedAccountsBatchSize, default 100) limits concurrent in-flight objects
      * - Non-matches store minimal report data; full FusionAccount only for matches
-     * - Arrays cleared by generateReport() or clearAnalyzedAccounts() after use
+     * - Tracker state cleared by generateReport() after use
      * - Processes bounded batches to improve throughput while preserving shared-state updates.
      *
-     * @returns Empty array (side effects register accounts in fusionAccountMap/fusionIdentityMap)
+     * @returns Empty array (side effects register accounts in fusionAccountMap / identity-linked Fusion account map)
      */
     public async processManagedAccounts(): Promise<void> {
-        const map = this.sources.managedAccountsById
-        assert(map, 'Managed accounts have not been loaded')
-
-        // Hydrate all missing correlated identity documents. The account object only contains
-        // a shallow reference, but we need the full IdentityDocument for addIdentityLayer.
-        const missingIdentityIds = [...map.values()]
-            .filter((account) => account.uncorrelated === false && (account as any).identity?.id)
-            .map((account) => (account as any).identity.id)
-
-        if (missingIdentityIds.length > 0) {
-            await this.identities.hydrateMissingIdentitiesById(missingIdentityIds)
-        }
-
-        const { processManagedAccountsStartedAt, batchSize } = this.initializeManagedAccountPhase(map)
-        await this.runCorrelatedManagedAccountPrePass(map, batchSize)
-        this._linkedAccountKeyIndex = undefined
-
-        const queuedAccounts = [...map.values()]
-        const initialQueueSize = queuedAccounts.length
-        this.log.info(
-            `Processing ${initialQueueSize} managed account(s): analyzing uncorrelated work-queue entries (matching and scoring vs identities)`
-        )
-        const processed = await this.runUncorrelatedManagedAccountPass(
-            queuedAccounts,
-            batchSize,
-            processManagedAccountsStartedAt
-        )
-        this.logManagedAccountsPhaseSummary(processed, processManagedAccountsStartedAt)
-    }
-
-    private initializeManagedAccountPhase(map: Map<string, Account>): {
-        processManagedAccountsStartedAt: number
-        batchSize: number
-    } {
-        const processManagedAccountsStartedAt = Date.now()
-        const batchSize = Math.max(1, this.managedAccountsBatchSize)
-
-        this.newManagedAccountsCount = map.size
-        this.currentRunUnmatchedFusionNativeIdentitiesBySource.clear()
-        this.autoAssignedIdentityIds.clear()
-        this.currentRunMatchScoringMs = 0
-
-        this.validateManagedSourceReviewers()
-
-        // Build the trigram blocking index over all currently-loaded fusion identities so that
-        // each managed account can skip the vast majority of identity comparisons.
-        // The index is rebuilt each run (identity pool may change between runs).
-        this.scoring.buildTrigramIndex(this.fusionIdentities)
-
-        this.buildLinkedAccountKeyIndex()
-
-        return { processManagedAccountsStartedAt, batchSize }
+        await this.initializeManagedAccountProcessing()
+        await this.processCorrelatedManagedAccounts()
+        await this.processRecordUniqueRegistration()
+        const { processed } = await this.processUncorrelatedManagedAccounts()
+        this.log.detail({
+            action: 'managed accounts phase finished',
+            processed,
+        })
     }
 
     private validateManagedSourceReviewers(): void {
-        this._sourcesWithoutReviewers = new Set()
+        this.run.sourcesWithoutReviewers.clear()
+        const withoutMatchScoring: string[] = []
+        const withoutReviewers: string[] = []
         for (const source of this.sources.managedSources) {
-            const reviewers = this._reviewersBySourceId.get(source.id)
-            if (!reviewers || reviewers.size === 0) {
-                this._sourcesWithoutReviewers.add(source.name)
-                this.log.error(
-                    `No valid reviewer configured for source "${source.name}". ` +
-                        `Managed accounts from this source will be treated as NonMatched.`
-                )
-            }
-        }
-    }
-
-    private buildLinkedAccountKeyIndex(): void {
-        // Build a one-shot flat index of every account key already linked in a loaded Fusion row.
-        // isCorrelatedManagedAccountLinkedInFusion uses this for O(1) per-account lookups instead
-        // of scanning fusionAccountMap + fusionIdentityMap (O(A+I)) for every correlated account.
-        this._linkedAccountKeyIndex = new Set<string>()
-        for (const fa of this.fusionAccountMap.values()) {
-            for (const key of fa.accountIdsSet) this._linkedAccountKeyIndex.add(key)
-            for (const key of fa.missingAccountIdsSet) this._linkedAccountKeyIndex.add(key)
-        }
-        for (const fa of this.fusionIdentityMap.values()) {
-            for (const key of fa.accountIdsSet) this._linkedAccountKeyIndex.add(key)
-            for (const key of fa.missingAccountIdsSet) this._linkedAccountKeyIndex.add(key)
-        }
-    }
-
-    private async runCorrelatedManagedAccountPrePass(map: Map<string, Account>, batchSize: number): Promise<void> {
-        // Pre-pass: resolve all correlated managed accounts before uncorrelated scoring begins.
-        // Orphan correlated accounts (correlated on the source but absent from any loaded Fusion row)
-        // are registered as non-matches in fusionIdentityMap here, so they are immediately visible
-        // as deferred-match candidates when uncorrelated accounts are scored in the main pass.
-        const correlatedAccounts = [...map.values()].filter((a) => a.uncorrelated === false)
-        if (correlatedAccounts.length === 0) {
-            return
-        }
-
-        this.log.info(
-            `Pre-pass: resolving ${correlatedAccounts.length} correlated managed account(s) before uncorrelated scoring`
-        )
-        for (let i = 0; i < correlatedAccounts.length; i += batchSize) {
-            const batch = correlatedAccounts.slice(i, i + batchSize)
-            await Promise.all(batch.map((account) => this.processManagedAccount(account)))
-            await yieldToEventLoop()
-        }
-        this.log.info(`Pre-pass complete: ${map.size} uncorrelated account(s) queued for scoring`)
-    }
-
-    /**
-     * Main pass: drains the remaining uncorrelated managed-account queue after the
-     * correlated pre-pass has claimed linked/correlated entries.
-     */
-    private async runUncorrelatedManagedAccountPass(
-        queuedAccounts: Account[],
-        batchSize: number,
-        processManagedAccountsStartedAt: number
-    ): Promise<number> {
-        const initialQueueSize = queuedAccounts.length
-        const logProgressEvery = Math.max(1, Math.min(this.managedAccountsBatchSize, initialQueueSize))
-        let processed = 0
-
-        const parallelAccounts: Account[] = []
-        const deferredGroups = new Map<string, Account[]>()
-        for (const account of queuedAccounts) {
-            if (this.isDeferredMatchingEnabledForSource(account.sourceName ?? undefined)) {
-                const sourceKey = this.deferredMatchingSourceKey(account.sourceName)
-                const existing = deferredGroups.get(sourceKey)
-                if (existing) existing.push(account)
-                else deferredGroups.set(sourceKey, [account])
-            } else {
-                parallelAccounts.push(account)
+            const sourceInfo = { id: source.id, name: source.name } as import('../sourceService').SourceInfo
+            if (!sourceShouldEnterMatchScoring(this.config, sourceInfo, this.run)) {
+                this.run.sourcesWithoutReviewers.add(source.name)
+                withoutMatchScoring.push(source.name)
+            } else if (this.config.fusionEnableAutoMerge && !sourceHasReviewers(sourceInfo, this.run)) {
+                withoutReviewers.push(source.name)
             }
         }
 
-        const logProgressIfNeeded = (): void => {
-            if (processed === 1 || processed % logProgressEvery === 0 || processed === initialQueueSize) {
-                this.log.info(
-                    `Managed accounts progress: ${processed}/${initialQueueSize} analyzed | RUN ELAPSED ${PhaseTimer.formatElapsed(
-                        Date.now() - processManagedAccountsStartedAt
-                    )}`
-                )
-            }
-        }
-
-        const runParallelAccounts = async (): Promise<void> => {
-            for (let i = 0; i < parallelAccounts.length; i += batchSize) {
-                const batch = parallelAccounts.slice(i, i + batchSize)
-                await Promise.all(batch.map((account) => this.processManagedAccount(account)))
-                processed += batch.length
-                logProgressIfNeeded()
-                await yieldToEventLoop()
-            }
-        }
-
-        const runDeferredGroups = async (): Promise<void> => {
-            const deferredGroupEntries = Array.from(deferredGroups.entries())
-            await Promise.all(
-                deferredGroupEntries.map(async ([sourceKey, accounts]) => {
-                    let sequentiallyProcessed = 0
-                    const deferredPhaseSequentialQueue: ManagedAccountAnalysisContext[] = []
-
-                    // Phase A: preprocess + identity scoring in parallel for this source.
-                    for (let i = 0; i < accounts.length; i += batchSize) {
-                        const batch = accounts.slice(i, i + batchSize)
-                        const phaseAResults = await Promise.all(
-                            batch.map((account) => this.analyzeManagedAccountIdentityPhase(account))
-                        )
-
-                        for (const analysis of phaseAResults) {
-                            if (analysis.hasIdentityBackedMatches) {
-                                await this.completeManagedAccountFromAnalysis(analysis, false)
-                                processed += 1
-                                sequentiallyProcessed += 1
-                                logProgressIfNeeded()
-                            } else {
-                                deferredPhaseSequentialQueue.push(analysis)
-                            }
-                        }
-                        await yieldToEventLoop()
-                    }
-
-                    // Phase B: preserve same-aggregation visibility for this source only.
-                    for (const analysis of deferredPhaseSequentialQueue) {
-                        await this.analyzeManagedAccountDeferredPhase(analysis)
-                        await this.completeManagedAccountFromAnalysis(analysis, true)
-                        processed += 1
-                        sequentiallyProcessed += 1
-                        logProgressIfNeeded()
-                        await yieldToEventLoop()
-                    }
-
-                    if (sequentiallyProcessed > 0) {
-                        this.log.debug(
-                            `Deferred same-aggregation pass for source "${sourceKey}" analyzed ${sequentiallyProcessed} account(s) (phaseA parallel, phaseB sequential)`
-                        )
-                    }
-                })
+        if (withoutMatchScoring.length > 0) {
+            this.log.info(
+                `Match scoring is not configured for ${withoutMatchScoring.length} managed source(s): ` +
+                    `${formatSourceNameList(withoutMatchScoring)} ` +
+                    `(enable automatic merge and/or manual review with valid reviewers). ` +
+                    `Managed accounts from these sources will be treated as NonMatched.`
             )
         }
 
-        await Promise.all([runParallelAccounts(), runDeferredGroups()])
-
-        return processed
+        if (withoutReviewers.length > 0) {
+            this.log.warn(
+                `No reviewers configured for ${withoutReviewers.length} managed source(s) with automatic merge enabled: ` +
+                    `${formatSourceNameList(withoutReviewers)}. ` +
+                    `Manual review is unavailable; borderline matches will register as non-match.`
+            )
+        }
     }
 
-    private logManagedAccountsPhaseSummary(processed: number, processManagedAccountsStartedAt: number): void {
-        const totalElapsed = Date.now() - processManagedAccountsStartedAt
-        this.log.info(
-            `Managed accounts phase finished: ${processed} analyzed (matching workflow complete) | SECTION DURATION ${PhaseTimer.formatElapsed(
-                totalElapsed
-            )} | MATCH SCORING TIME ${PhaseTimer.formatElapsed(this.currentRunMatchScoringMs)} (similarity scoring vs candidate identities)`
-        )
+    private async buildLinkedAccountKeyIndex(): Promise<void> {
+        // Build a one-shot flat index of every account key already linked in a loaded Fusion account.
+        // isManagedAccountLinkedInFusion uses this for O(1) per-account lookups instead
+        // of scanning fusionAccountMap + identity-linked Fusion account map (O(A+I)) for every queued
+        // managed account in both the correlated and uncorrelated sweeps.
+        this.run.initLinkedAccountIndex()
+        await forEachIterableChunked(this.run.fusionAccountsIterable(), (fa) => {
+            addFusionAccountLinkedKeysToIndex(fa, this.run)
+        })
+        await forEachIterableChunked(this.run.allFusionIdentities, (fa) => {
+            addFusionAccountLinkedKeysToIndex(fa, this.run)
+        })
+    }
+
+    /**
+     * Correlated account sweep: streams remaining `uncorrelated === false` managed accounts in
+     * bounded chunks (`4,096` accounts per chunk) before uncorrelated scoring begins so V8 heap
+     * stays bounded. Orphan correlated accounts (correlated on the source but absent from any
+     * loaded Fusion account) are registered as non-matches in the identity-linked Fusion account
+     * map here, so they are immediately visible as deferred-match candidates during uncorrelated scoring.
+     */
+    private async runCorrelatedAccountSweep(map: Map<string, Account>): Promise<void> {
+        const yieldEvery = getManagedAccountEventLoopYieldEvery(this.config)
+        let yieldCounter = 0
+        let totalCorrelated = 0
+        let droppedLinked = 0
+        let chunk: Account[] = []
+
+        const flushChunk = async (currentChunk: Account[]): Promise<void> => {
+            if (totalCorrelated === 0) {
+                this.log.detail({
+                    action: 'correlated account sweep',
+                    count: map.size,
+                })
+            }
+            totalCorrelated += currentChunk.length
+            await batchProcess(
+                currentChunk,
+                'Correlated managed accounts',
+                async (account) => {
+                    if (isManagedAccountLinkedInFusion(account, this.run)) {
+                        droppedLinked++
+                    }
+                    return this.processManagedAccount(account)
+                },
+                this.config,
+                this.log,
+                this.run.managedAccountProcessingBatchSize
+            )
+        }
+
+        for (const account of map.values()) {
+            if (account.uncorrelated === false) {
+                chunk.push(account)
+            }
+            if (yieldEvery > 0 && ++yieldCounter >= yieldEvery) {
+                yieldCounter = 0
+                await yieldToEventLoop()
+            }
+            if (chunk.length >= UNCORRELATED_SWEEP_CHUNK_SIZE) {
+                const currentChunk = chunk
+                chunk = []
+                await flushChunk(currentChunk)
+            }
+        }
+
+        if (chunk.length > 0) {
+            await flushChunk(chunk)
+        }
+
+        if (totalCorrelated === 0) {
+            return
+        }
+
+        this.log.detail({
+            action: 'correlated account sweep complete',
+            count: totalCorrelated,
+            droppedLinked,
+            remaining: map.size,
+        })
+    }
+
+    /**
+     * Uncorrelated scoring sweep: drains the remaining uncorrelated managed-account queue after the
+     * correlated account sweep has claimed linked/correlated entries.
+     */
+    private async runUncorrelatedManagedAccountSweep(
+        queuedAccounts: Account[],
+        batchSize: number,
+        options?: Pick<MatchSweepOptions, 'progressOffset' | 'progressTotal'>
+    ): Promise<number> {
+        const result = await this.dispatcher.runMatchSweep(queuedAccounts, batchSize, options)
+        return result.processed
     }
 
     /**
@@ -1345,257 +1062,41 @@ export class FusionService {
      * Safe to call multiple times; it drains the current pending set.
      */
     public async awaitPendingDisableOperations(): Promise<void> {
-        if (this.pendingDisableOperations.size === 0) {
+        if (this.run.pendingDisableOperationsCount === 0) {
             return
         }
 
-        this.log.info(`Waiting for ${this.pendingDisableOperations.size} pending disable operation(s)`)
-        while (this.pendingDisableOperations.size > 0) {
-            const pending = Array.from(this.pendingDisableOperations)
-            await Promise.allSettled(pending)
-        }
-        this.log.info('Pending disable operations completed')
+        this.log.detail({
+            action: 'waiting for pending disable operations',
+            count: this.run.pendingDisableOperationsCount,
+        })
+        await this.run.awaitPendingDisableOperations()
+        this.log.detail({ action: 'pending disable operations completed' })
     }
 
     /**
      * Processes a single managed account through the Match workflow (or a correlated
      * orphan shortcut when the account is correlated on the source but not linked to
-     * any loaded Fusion row).
+     * any loaded Fusion account).
      * After scoring, the account is either assigned automatically to the matched identity
      * (perfect scores when enabled), sent for manual review (partial match), or handled
      * based on the source type:
-     * - authoritative: added as unmatched new identity (output as ISC account)
+     * - authoritative: added as non-matched new identity (output as ISC account)
      * - record: unique attributes registered but not output as ISC account
      * - orphan: dropped immediately; optionally fires a disable operation
      *
      * @param account - The ISC account from a managed source (typically uncorrelated on the work queue)
      * @returns The fusion account produced or updated, or undefined if skipped or sent for manual review.
-     *          Same-aggregation deferred matches (peer is another new unmatched account) are removed from
+     *          Deferred candidate matches (deferred candidate is another provisional Fusion account from the same source) are removed from
      *          the managed-account work queue for this run; they are expected to be re-fetched next aggregation.
      */
+    /**
+     * Processes a single managed account through the Match workflow.
+     * Delegates scoring, resolution, and outcome dispatch to {@link MatchOutcomeDispatcher}.
+     */
     public async processManagedAccount(account: Account): Promise<FusionAccount | undefined> {
-        const managedAccountKey = getManagedAccountKeyFromAccount(account)
-        if (this.isCorrelatedManagedAccountLinkedInFusion(account)) {
-            this.log.info(
-                `Dropping managed account already linked in Fusion from work queue: ${account.name} [${account.sourceName}] (${managedAccountKey ?? 'no-key'}) identityId=${account.identityId}`
-            )
-            this.removeManagedAccountFromWorkQueue(account)
-            return undefined
-        }
-        if (account.uncorrelated === false) {
-            this.log.info(
-                `Correlated managed account not linked to Fusion; treating as non-match: ${account.name} [${account.sourceName}] (${managedAccountKey ?? 'no-key'}) identityId=${account.identityId}`
-            )
-            const fusionAccount = await this.preProcessManagedAccount(account)
-            const sourceInfo = account.sourceName ? this.sourcesByName.get(account.sourceName) : undefined
-            const sourceType = sourceInfo?.sourceType ?? SourceType.Authoritative
-            this.removeManagedAccountFromWorkQueue(account)
-            if (account.sourceName && this._sourcesWithoutReviewers.has(account.sourceName)) {
-                return this.handleNoReviewerAccount(account, sourceType, sourceInfo)
-            }
-            return this.handleNonMatch(fusionAccount, account, sourceType, sourceInfo)
-        }
-
-        const sourceInfo = account.sourceName ? this.sourcesByName.get(account.sourceName) : undefined
-        const sourceType = sourceInfo?.sourceType ?? SourceType.Authoritative
-
-        if (account.sourceName && this._sourcesWithoutReviewers.has(account.sourceName)) {
-            return this.handleNoReviewerAccount(account, sourceType, sourceInfo)
-        }
-
-        const fusionAccount = await this.analyzeManagedAccount(account)
-        const hasIdentityBackedMatches = this.hasIdentityBackedMatches(fusionAccount)
-        const hasNewUnmatchedPeerMatches = this.hasNewUnmatchedPeerMatches(fusionAccount)
-
-        if (hasIdentityBackedMatches) {
-            // Analysis-only runs (e.g. custom:dryrun): keep match report data but do not
-            // register decisions or mutate fusion state as in a real aggregation.
-            if (!this.isAggregationAccountListMode()) {
-                fusionAccount.clearFusionIdentityReferences()
-                return undefined
-            }
-            const perfectMatch = fusionAccount.fusionMatches.find((m) => FusionService.hasAllAttributeScoresPerfect(m))
-            if (this.config.fusionMergingExactMatch && perfectMatch?.identityId) {
-                return this.handleExactMatch(fusionAccount, account, perfectMatch.identityId)
-            }
-            return this.handlePartialMatch(fusionAccount, sourceInfo)
-        }
-
-        if (hasNewUnmatchedPeerMatches) {
-            return this.handleDeferredMatch(fusionAccount, account)
-        }
-
-        return this.handleNonMatch(fusionAccount, account, sourceType, sourceInfo)
-    }
-
-    /**
-     * Returns true when every configured rule was evaluated (none skipped) and scored 100.
-     * Excludes synthetic combined rows (`weighted-mean` / legacy `average`).
-     */
-    private static hasAllAttributeScoresPerfect(match: FusionMatch): boolean {
-        return isExactAttributeMatchScores(match.scores)
-    }
-
-    /**
-     * Builds a synthetic fusion decision when all attribute scores are 100 (exact match),
-     * skipping manual review (automatic assignment to the selected identity).
-     *
-     * @param fusionAccount - The fusion account being assigned
-     * @param account - The managed account
-     * @param identityId - The target identity ID
-     * @returns Synthetic FusionDecision for automatic assignment
-     */
-    private createAutomaticAssignmentDecision(
-        fusionAccount: FusionAccount,
-        account: Account,
-        identityId: string
-    ): FusionDecision {
-        const accountKey = getManagedAccountKeyFromAccount(account)
-        assert(accountKey, 'Managed account missing composite key for automatic assignment decision')
-        return {
-            submitter: { id: 'system', email: '', name: 'System (automatic assignment)' },
-            account: {
-                id: accountKey,
-                name: fusionAccount.name ?? account.name ?? '',
-                sourceName: fusionAccount.sourceName,
-                sourceId: readString(account, 'sourceId'),
-                nativeIdentity: account.nativeIdentity ?? undefined,
-            },
-            newIdentity: false,
-            identityId,
-            comments: 'Automatically assigned: exact attribute match (all rules 100, none skipped)',
-            finished: true,
-            automaticAssignment: true,
-        }
-    }
-
-    private async handleNoReviewerAccount(
-        account: Account,
-        sourceType: SourceType,
-        sourceInfo: SourceInfo | undefined
-    ): Promise<FusionAccount | undefined> {
-        const fusionAccount = await this.preProcessManagedAccount(account)
-        if (sourceType !== SourceType.Authoritative) {
-            this.log.debug(
-                `Account ${account.name} [${fusionAccount.sourceName}] has no reviewers and sourceType=${sourceType}, skipping`
-            )
-            if (sourceType === SourceType.Record) {
-                await this.attributes.registerUniqueAttributes(fusionAccount)
-            } else if (sourceType === SourceType.Orphan && sourceInfo?.config?.disableNonMatchingAccounts) {
-                this.queueDisableOperation(account)
-            }
-            return undefined
-        }
-        return this.finalizeAuthoritativeUnmatched(fusionAccount)
-    }
-
-    private async handleExactMatch(
-        fusionAccount: FusionAccount,
-        account: Account,
-        identityId: string
-    ): Promise<FusionAccount | undefined> {
-        this.removeMatchAccount(fusionAccount.managedAccountId)
-        this.log.debug(
-            `Account ${account.name} [${fusionAccount.sourceName}] has all scores 100, automatic assignment to identity ${identityId}`
-        )
-        // Prevent subsequent managed accounts from scoring against this identity
-        this.autoAssignedIdentityIds.add(identityId)
-        const syntheticDecision = this.createAutomaticAssignmentDecision(fusionAccount, account, identityId)
-        this.forms.registerFinishedDecision(syntheticDecision)
-        return this.processFusionIdentityDecision(syntheticDecision)
-    }
-
-    private async handlePartialMatch(
-        fusionAccount: FusionAccount,
-        sourceInfo: SourceInfo | undefined
-    ): Promise<undefined> {
-        assert(sourceInfo, 'Source info not found')
-        const reviewers = this.reviewersBySourceId.get(sourceInfo.id!)
-        try {
-            const outcome = await this.forms.createFusionForm(fusionAccount, reviewers)
-            if (!outcome.formDefinitionReady) {
-                const matchCount = fusionAccount.fusionMatches.length
-                const maxForm = this.config.fusionMaxCandidatesForForm ?? defaultFusionMaxCandidatesForForm()
-                const message =
-                    !reviewers || reviewers.size === 0
-                        ? 'Match review form was not created: no reviewers available for this source'
-                        : `Match review form was not created (${matchCount} potential match(es); form lists up to ${maxForm} highest-scoring candidate(s))`
-                this.trackFailedMatching(fusionAccount, message)
-            } else {
-                const eligibleReviewerCount = [...(reviewers ?? [])].filter((r) => r.identityId).length
-                if (eligibleReviewerCount > 0 && outcome.newReviewInstancesQueued === 0) {
-                    // No new review work was queued (e.g. every eligible reviewer already had an open instance).
-                    // matchAccounts was populated before form creation; drop so aggregation report/email counts stay accurate.
-                    this.removeMatchAccount(fusionAccount.managedAccountId)
-                }
-            }
-        } catch (error) {
-            const message = error instanceof Error ? error.message : String(error)
-            this.trackFailedMatching(fusionAccount, `Form creation failed: ${message}`)
-        }
-        fusionAccount.clearFusionIdentityReferences()
-        return undefined
-    }
-
-    private handleDeferredMatch(fusionAccount: FusionAccount, account: Account): undefined {
-        const deferredMatches = fusionAccount.fusionMatches.filter((m) => m.candidateType === 'new-unmatched')
-        const { headline, summary } = FusionService.formatFusionMatchDiscoveryLog(deferredMatches, true)
-        this.log.info(`${headline}: ${account.name} [${account.sourceName}] - ${summary}; skipping account for now`)
-        this.removeManagedAccountFromWorkQueue(account)
-        return undefined
-    }
-
-    private async handleNonMatch(
-        fusionAccount: FusionAccount,
-        account: Account,
-        sourceType: SourceType,
-        sourceInfo: SourceInfo | undefined
-    ): Promise<FusionAccount | undefined> {
-        if (sourceType === SourceType.Record) {
-            await this.attributes.registerUniqueAttributes(fusionAccount)
-            return undefined
-        }
-        if (sourceType === SourceType.Orphan) {
-            if (sourceInfo?.config?.disableNonMatchingAccounts) {
-                this.queueDisableOperation(account)
-            }
-            return undefined
-        }
-        await this.finalizeAuthoritativeUnmatched(fusionAccount)
-        const mk = getManagedAccountKeyFromAccount(account)
-        this.log.debug(
-            `Registered managed account as fusion account: ${account.name} [${account.sourceName}] (${mk ?? 'no-key'})`
-        )
-        return fusionAccount
-    }
-
-    /**
-     * Builds info-log headline and "- N candidate(s), M partial(s)" suffix from match scores.
-     * "candidate(s)" counts exact (all rules 100, none skipped); "partial(s)" are other matches in the set.
-     */
-    private static formatFusionMatchDiscoveryLog(
-        matches: ReadonlyArray<FusionMatch>,
-        deferred: boolean
-    ): { headline: string; summary: string } {
-        let exact = 0
-        for (const m of matches) {
-            if (isExactAttributeMatchScores(m.scores)) exact++
-        }
-        const partial = matches.length - exact
-        const segments: string[] = []
-        if (exact > 0) segments.push(`${exact} candidate(s)`)
-        if (partial > 0) segments.push(`${partial} partial(s)`)
-        const summary = segments.length > 0 ? segments.join(', ') : '0 candidate(s)'
-        if (deferred) {
-            return {
-                headline: exact > 0 ? 'DEFERRED EXACT MATCH FOUND' : 'DEFERRED MATCH FOUND',
-                summary,
-            }
-        }
-        return {
-            headline: exact > 0 ? 'EXACT MATCH FOUND' : 'MATCH FOUND',
-            summary,
-        }
+        const result = await this.dispatcher.runMatchSweep([account], 1)
+        return result.resolved[0]?.fusionAccount
     }
 
     /**
@@ -1607,23 +1108,33 @@ export class FusionService {
      * @returns Array of FusionAccount with match results populated for each
      */
     public async analyzeUncorrelatedAccounts(): Promise<FusionAccount[]> {
-        const map = this.sources.managedAccountsById
+        const map = this.run.managedAccountsById
         assert(map, 'Managed accounts have not been loaded')
-        this.currentRunMatchScoringMs = 0
-        const analyzeUncorrelatedStartedAt = Date.now()
+        this.run.matchScoringMs = 0
         const results: FusionAccount[] = []
+
+        const accounts = [...map.values()]
+        const sweepResult = await this.dispatcher.runMatchSweep(
+            accounts,
+            this.run.managedAccountProcessingBatchSize || 1,
+            { mode: MatchSweepMode.AnalysisOnly }
+        )
+
         let processed = 0
-        const yieldEveryManaged = this.managedAccountEventLoopYieldEvery()
-        for (const account of map.values()) {
-            const fusionAccount = await this.analyzeManagedAccount(account)
-            if (
-                fusionAccount.isMatch &&
-                !this.hasIdentityBackedMatches(fusionAccount) &&
-                this.hasNewUnmatchedPeerMatches(fusionAccount)
-            ) {
-                const deferredMatches = fusionAccount.fusionMatches.filter((m) => m.candidateType === 'new-unmatched')
-                const { headline, summary } = FusionService.formatFusionMatchDiscoveryLog(deferredMatches, true)
-                this.log.info(`${headline}: ${account.name} [${account.sourceName}] - ${summary}`)
+        const yieldEveryManaged = getManagedAccountEventLoopYieldEvery(this.config)
+        for (const resolved of sweepResult.resolved) {
+            const analysis = resolved.analysis!
+            this.run.recordAnalysis(analysis)
+            const { fusionAccount, account } = analysis
+            if (hasDeferredOnlyCandidateMatches(fusionAccount)) {
+                logDeferredMatchDiscoveryForReview(
+                    this.log,
+                    fusionAccount,
+                    this.run,
+                    this.config,
+                    account.name ?? '',
+                    account.sourceName ?? undefined
+                )
             }
             results.push(fusionAccount)
             processed += 1
@@ -1631,403 +1142,127 @@ export class FusionService {
                 await yieldToEventLoop()
             }
         }
-        const totalMs = Date.now() - analyzeUncorrelatedStartedAt
-        this.log.info(
-            `Performance metric: FusionService.analyzeUncorrelatedAccounts durationMs=${totalMs} analyzed=${
-                results.length
-            } matchScoringMs=${this.currentRunMatchScoringMs}`
-        )
         return results
-    }
-
-    /**
-     * Analyzes a single managed account by scoring it against all existing fusion identities.
-     * Tracks the account for reporting when reporting is enabled.
-     *
-     * Memory: Only populates matchAccounts/analyzedNonMatchReportData when
-     * fusionReportOnAggregation is true, command is not StdAccountList, or operation is `custom:dryrun`.
-     * Stores minimal FusionReportAccount for non-matches when report data is needed.
-     *
-     * @param account - The managed source account to analyze
-     * @returns The scored FusionAccount with match results populated
-     */
-    public async analyzeManagedAccount(account: Account): Promise<FusionAccount> {
-        const analysis = await this.analyzeManagedAccountIdentityPhase(account)
-        await this.analyzeManagedAccountDeferredPhase(analysis)
-        this.recordManagedAccountAnalysis(analysis)
-        return analysis.fusionAccount
-    }
-
-    private async analyzeManagedAccountIdentityPhase(account: Account): Promise<ManagedAccountAnalysisContext> {
-        const { name, sourceName } = account
-        const fusionAccount = await this.preProcessManagedAccount(account)
-        const sourceInfo = account.sourceName ? this.sourcesByName.get(account.sourceName) : undefined
-        const sourceType = sourceInfo?.sourceType ?? SourceType.Authoritative
-        const recordMatchingEnabled = this.isRecordMatchingEnabledForSource(account.sourceName ?? undefined)
-        let fusionIdentityComparisons = 0
-        let hasIdentityBackedMatches = false
-
-        if (recordMatchingEnabled) {
-            const excludeIds =
-                this.config.fusionMergingExactMatch && this.autoAssignedIdentityIds.size > 0
-                    ? this.autoAssignedIdentityIds
-                    : undefined
-            const candidateSet = this.scoring.getCandidates(fusionAccount, excludeIds)
-            const identityPool: Iterable<FusionAccount> =
-                candidateSet ?? (excludeIds ? this.fusionIdentitiesExcluding(excludeIds) : this.fusionIdentities)
-            const identityScoringStarted = Date.now()
-            fusionIdentityComparisons = await this.scoring.scoreFusionAccount(
-                fusionAccount,
-                identityPool,
-                MatchCandidateType.Identity,
-                this.config.fusionMaxCandidatesForForm ?? defaultFusionMaxCandidatesForForm()
-            )
-            this.currentRunMatchScoringMs += Date.now() - identityScoringStarted
-            hasIdentityBackedMatches = this.hasIdentityBackedMatches(fusionAccount)
-        } else {
-            this.log.debug(
-                `Skipping Match scoring for record source account: ${name} [${sourceName}] ` +
-                    `(includeRecordAccountsForMatching=false)`
-            )
-        }
-
-        return {
-            account,
-            fusionAccount,
-            sourceInfo,
-            sourceType,
-            fusionIdentityComparisons,
-            hasIdentityBackedMatches,
-        }
-    }
-
-    private async analyzeManagedAccountDeferredPhase(analysis: ManagedAccountAnalysisContext): Promise<void> {
-        if (analysis.hasIdentityBackedMatches) {
-            return
-        }
-        if (!this.isDeferredMatchingEnabledForSource(analysis.account.sourceName ?? undefined)) {
-            return
-        }
-        const deferredScoringStarted = Date.now()
-        analysis.fusionIdentityComparisons += await this.scoring.scoreFusionAccount(
-            analysis.fusionAccount,
-            this.currentRunUnmatchedCandidatesForSource(analysis.account.sourceName),
-            MatchCandidateType.NewUnmatched
-        )
-        this.currentRunMatchScoringMs += Date.now() - deferredScoringStarted
-    }
-
-    private async completeManagedAccountFromAnalysis(
-        analysis: ManagedAccountAnalysisContext,
-        deferredPhaseExecuted: boolean
-    ): Promise<FusionAccount | undefined> {
-        const { account, fusionAccount, sourceInfo, sourceType, hasIdentityBackedMatches } = analysis
-        this.recordManagedAccountAnalysis(analysis)
-
-        if (hasIdentityBackedMatches) {
-            if (!this.isAggregationAccountListMode()) {
-                fusionAccount.clearFusionIdentityReferences()
-                return undefined
-            }
-            const perfectMatch = fusionAccount.fusionMatches.find((m) => FusionService.hasAllAttributeScoresPerfect(m))
-            if (this.config.fusionMergingExactMatch && perfectMatch?.identityId) {
-                return this.handleExactMatch(fusionAccount, account, perfectMatch.identityId)
-            }
-            return this.handlePartialMatch(fusionAccount, sourceInfo)
-        }
-
-        if (!deferredPhaseExecuted) {
-            return undefined
-        }
-        if (this.hasNewUnmatchedPeerMatches(fusionAccount)) {
-            return this.handleDeferredMatch(fusionAccount, account)
-        }
-        return this.handleNonMatch(fusionAccount, account, sourceType, sourceInfo)
-    }
-
-    private recordManagedAccountAnalysis(analysis: ManagedAccountAnalysisContext): void {
-        const { account, fusionAccount, sourceType, hasIdentityBackedMatches, fusionIdentityComparisons } = analysis
-        const { name, sourceName } = account
-        this.fusionIdentityComparisonsByAccount.set(fusionAccount, fusionIdentityComparisons)
-        if (fusionAccount.isMatch) {
-            if (hasIdentityBackedMatches) {
-                const identityMatches = fusionAccount.fusionMatches.filter(
-                    (m) => (m.candidateType ?? 'identity') === 'identity'
-                )
-                const { headline, summary } = FusionService.formatFusionMatchDiscoveryLog(identityMatches, false)
-                this.log.info(`${headline}: ${name} [${sourceName}] - ${summary}`)
-            }
-            if (!this.shouldCaptureManagedAccountReportData()) return
-            const reportAccountId = this.resolveReportAccountId(fusionAccount)
-            if (hasIdentityBackedMatches) {
-                this.matchAccounts.push(fusionAccount)
-                return
-            }
-            const deferredMatches = fusionAccount.fusionMatches
-                .filter((match) => match.candidateType === 'new-unmatched')
-                .map((match) => {
-                    const fields = fusionReportMatchCandidateAccountFields(match)
-                    const fi = match.fusionIdentity
-                    const peerIdentityId = fi?.identityId
-                    const peerManagedAccountReportId = this.resolveReportAccountIdValue(fi?.managedAccountId)
-                    const candidateAccountReportId = this.resolveReportAccountIdValue(fields.accountId)
-                    const identityUrl =
-                        (peerIdentityId ? this.urlContext.identity(peerIdentityId) : undefined) ??
-                        (peerManagedAccountReportId
-                            ? this.urlContext.humanAccount(peerManagedAccountReportId)
-                            : undefined) ??
-                        (candidateAccountReportId ? this.urlContext.humanAccount(candidateAccountReportId) : undefined)
-                    return {
-                        ...fields,
-                        identityName: match.identityName,
-                        identityId: peerIdentityId,
-                        identityUrl,
-                        isMatch: true,
-                        candidateType: 'new-unmatched' as const,
-                        exact: isExactAttributeMatchScores(match.scores),
-                        scores: mapScoreReportsForFusionReport(match.scores),
-                    }
-                })
-            this.deferredMatchReportData.push({
-                ...buildMinimalFusionReportAccount(
-                    fusionAccount,
-                    this.urlContext,
-                    this.sourcesByName.get(fusionAccount.sourceName)?.sourceType,
-                    this.reportAttributes,
-                    undefined,
-                    reportAccountId
-                ),
-                deferred: true,
-                fusionIdentityComparisons,
-                matches: deferredMatches,
-            })
-            return
-        }
-        this.log.debug(`No match found for managed account: ${name} [${sourceName}]`)
-        if (
-            sourceType === SourceType.Authoritative &&
-            this.isDeferredMatchingEnabledForSource(fusionAccount.sourceName)
-        ) {
-            this.setFusionAccount(fusionAccount)
-            this.registerCurrentRunUnmatchedCandidate(fusionAccount)
-        }
-        if (!this.shouldCaptureManagedAccountReportData()) return
-        this.analyzedNonMatchReportData.push({
-            ...buildMinimalFusionReportAccount(
-                fusionAccount,
-                this.urlContext,
-                this.sourcesByName.get(fusionAccount.sourceName)?.sourceType,
-                this.reportAttributes,
-                undefined,
-                this.resolveReportAccountId(fusionAccount)
-            ),
-            fusionIdentityComparisons,
-        })
-    }
-
-    /**
-     * Same-aggregation (deferred) matching.
-     *
-     * Default is enabled to preserve existing behavior unless explicitly disabled
-     * per-source via config.
-     */
-    private isDeferredMatchingEnabledForSource(sourceName: string | undefined): boolean {
-        if (!sourceName) return false
-        const info = this.sourcesByName.get(sourceName)
-        const sourceType = info?.sourceType ?? SourceType.Authoritative
-        if (sourceType !== SourceType.Authoritative) return false
-        if (!info?.config) return true
-        return coerceBoolean(info.config.deferredMatching) ?? true
-    }
-
-    /**
-     * Record sources: Match scoring (identity + optional deferred peers). Default true.
-     * When false, record accounts skip scoring but still participate in Map & Define and
-     * unique-attribute registration.
-     */
-    private isRecordMatchingEnabledForSource(sourceName: string | undefined): boolean {
-        if (!sourceName) return true
-        const info = this.sourcesByName.get(sourceName)
-        const sourceType = info?.sourceType ?? SourceType.Authoritative
-        if (sourceType !== SourceType.Record) {
-            return true
-        }
-        return coerceBoolean(info?.config?.includeRecordAccountsForMatching) ?? true
-    }
-
-    /**
-     * Records a failed matching for inclusion in the fusion report.
-     * Called when form creation fails (excessive candidates or runtime error).
-     */
-    private trackFailedMatching(fusionAccount: FusionAccount, error: string): void {
-        this.log.error(`Failed matching for account ${fusionAccount.name} [${fusionAccount.sourceName}]: ${error}`)
-        if (this.shouldCaptureManagedAccountReportData()) {
-            this.failedMatchingAccounts.push({
-                ...buildMinimalFusionReportAccount(
-                    fusionAccount,
-                    this.urlContext,
-                    this.sourcesByName.get(fusionAccount.sourceName)?.sourceType,
-                    this.reportAttributes,
-                    error,
-                    this.resolveReportAccountId(fusionAccount)
-                ),
-                fusionIdentityComparisons: this.fusionIdentityComparisonsByAccount.get(fusionAccount) ?? 0,
-            })
-        }
-    }
-
-    /**
-     * Removes an account from match reporting when the account was assigned automatically.
-     * This prevents "manual review" report sections from showing resolved perfect matches.
-     */
-    private removeMatchAccount(managedAccountId?: string): void {
-        if (!managedAccountId) return
-        const idx = this.matchAccounts.findIndex((x) => x.managedAccountId === managedAccountId)
-        if (idx !== -1) this.matchAccounts.splice(idx, 1)
-    }
-
-    /**
-     * Reports should link to the ISC account id (not managed key).
-     * Fall back to managed key when the account isn't present in source caches.
-     */
-    private resolveReportAccountId(fusionAccount: FusionAccount): string | undefined {
-        const managedKey = fusionAccount.managedAccountId
-        if (!managedKey) return undefined
-        return this.sources.resolveIscAccountIdForManagedKey(managedKey) ?? managedKey
-    }
-
-    /**
-     * Report links should prefer ISC account id. Inputs may already be ISC ids or managed keys.
-     */
-    private resolveReportAccountIdValue(accountId?: string): string | undefined {
-        if (!accountId) return undefined
-        return this.sources.resolveIscAccountIdForManagedKey(accountId) ?? accountId
-    }
-
-    // ------------------------------------------------------------------------
-    // Public Cleanup Methods
-    // ------------------------------------------------------------------------
-
-    /**
-     * Clear analyzed managed account arrays to free memory.
-     *
-     * Memory Optimization:
-     * analyzedNonMatchReportData and matchAccounts accumulate during
-     * processManagedAccounts. They are also cleared inside generateReport(), but
-     * when no report is generated, these arrays would persist for the lifetime of the operation. This method
-     * ensures they are always released regardless of report configuration.
-     *
-     * Safe to call multiple times (idempotent).
-     */
-    public clearAnalyzedAccounts(): void {
-        if (
-            this.analyzedNonMatchReportData.length > 0 ||
-            this.matchAccounts.length > 0 ||
-            this.deferredMatchReportData.length > 0 ||
-            this.failedMatchingAccounts.length > 0 ||
-            this.conflictingFusionIdentityAccounts.size > 0
-        ) {
-            this.log.debug('Clearing analyzed managed accounts from memory')
-            this.analyzedNonMatchReportData = []
-            this.matchAccounts = []
-            this.deferredMatchReportData = []
-            this.failedMatchingAccounts = []
-            this.conflictingFusionIdentityAccounts = new Map()
-        }
     }
 
     // ------------------------------------------------------------------------
     // Public Output/Listing Methods
     // ------------------------------------------------------------------------
 
+    private shouldLogBatchProgress(
+        currentBatch: number,
+        totalBatches: number,
+        processedInLoop: number,
+        totalEligible: number,
+        logProgressEveryBatch: number
+    ): boolean {
+        return (
+            currentBatch === 1 ||
+            currentBatch % logProgressEveryBatch === 0 ||
+            currentBatch === totalBatches ||
+            processedInLoop === totalEligible
+        )
+    }
+
     /**
-     * Lists all ISC accounts (fusion accounts and identity accounts) for platform output.
-     * Optionally filters out orphan accounts when deleteEmpty is enabled.
-     *
-     * Performance Optimization:
-     * - Iterates Maps directly instead of creating intermediate arrays
-     * - Uses promiseAllBatched to bound concurrent getISCAccount calls
-     * - Avoids spread operator to combine arrays
-     *
-     * @returns Array of formatted account outputs ready for the platform
+     * Unique refresh runs for accounts that are already refresh- or reset-eligible,
+     * and also when a Unique attribute is blank. Populated values are preserved
+     * inside `refreshUniqueAttributes` unless the account is being reset.
      */
-    public async listISCAccounts(): Promise<StdAccountListOutput[]> {
-        const shouldFilter = this.deleteEmpty
-        const eligible: FusionAccount[] = []
+    private accountNeedsUniqueRefresh(account: FusionAccount): boolean {
+        return account.needsRefresh || account.needsReset || this.definitionService.hasMissingUniqueAttribute(account)
+    }
 
-        for (const account of this.fusionAccountMap.values()) {
-            if (!shouldFilter || !account.isOrphan()) {
-                eligible.push(account)
-            }
-        }
-        for (const identity of this.fusionIdentityMap.values()) {
-            if (!shouldFilter || !identity.isOrphan()) {
-                eligible.push(identity)
-            }
-        }
+    private async processOutputBatch(
+        batch: FusionAccount[],
+        refreshUniqueAttributes: boolean,
+        send: (account: StdAccountListOutput) => unknown
+    ): Promise<number> {
+        const outputBatch = await Promise.all(
+            batch.map(async (account) => {
+                if (refreshUniqueAttributes && this.accountNeedsUniqueRefresh(account)) {
+                    await this.definitionService.refreshUniqueAttributes(account)
+                }
+                return this.getISCAccount(account, false)
+            })
+        )
 
-        const results = await promiseAllBatched(eligible, (x) => this.getISCAccount(x))
-        return compact(results)
+        let sent = 0
+        for (let j = 0; j < outputBatch.length; j++) {
+            const output = outputBatch[j]
+            if (output) {
+                await send(output)
+                sent++
+            }
+            this.run.removeFusionAccount(batch[j])
+        }
+        return sent
     }
 
     /**
      * Streams each ISC account to the provided callback as soon as it's ready.
-     * Memory optimization: avoids accumulating the full output array - processes
-     * and sends one at a time instead of building the whole array first.
+     * Walks the Fusion account maps directly and drops each account after it is sent,
+     * so the output pass does not keep a second copy of the full population.
      *
-     * @param send - Callback invoked with each account output (e.g. res.send)
-     * @returns Number of accounts sent
+     * @param send - Callback for each account. Async callbacks are awaited so a slow client can apply backpressure.
+     * @returns Number of accounts sent and number of eligible accounts
      */
-    public async forEachISCAccount(send: (account: StdAccountListOutput) => void): Promise<number> {
-        const shouldFilter = this.deleteEmpty
-        const batchSize = this.fusionParallelBatchSize()
-        const forEachStartedAt = Date.now()
-        let count = 0
-        const eligibleAccounts: FusionAccount[] = []
+    public async forEachISCAccount(
+        send: (account: StdAccountListOutput) => unknown,
+        refreshUniqueAttributes: boolean = false
+    ): Promise<{ sent: number; eligible: number }> {
+        this.run.releaseMatchWorkingSets()
+        const batchSize = getFusionParallelBatchSize(this.config)
+        const isEligible = (account: FusionAccount): boolean =>
+            !(this.deleteEmpty && account.collections.statuses.isOrphan())
 
-        for (const account of this.fusionAccountMap.values()) {
-            if (shouldFilter && account.isOrphan()) continue
-            eligibleAccounts.push(account)
-        }
-        for (const identity of this.fusionIdentityMap.values()) {
-            if (shouldFilter && identity.isOrphan()) continue
-            eligibleAccounts.push(identity)
-        }
+        let totalEligible = 0
+        await forEachIterableChunked(this.run.fusionAccountsIterable(), (account) => {
+            if (isEligible(account)) totalEligible++
+        })
+        await forEachIterableChunked(this.run.allFusionIdentities, (account) => {
+            if (isEligible(account)) totalEligible++
+        })
 
-        const totalEligible = eligibleAccounts.length
         const totalBatches = Math.ceil(totalEligible / batchSize)
         const logProgressEveryBatch = Math.max(1, Math.min(50, Math.ceil(totalBatches / 20) || 1))
-        for (let i = 0; i < eligibleAccounts.length; i += batchSize) {
-            const batch = eligibleAccounts.slice(i, i + batchSize)
-            const outputBatch = await Promise.all(batch.map((account) => this.getISCAccount(account, false)))
-            for (const output of outputBatch) {
-                if (output) {
-                    send(output)
-                    count++
+        let sent = 0
+        let processedInLoop = 0
+        let currentBatch = 0
+
+        const drain = async (accounts: Iterable<FusionAccount>): Promise<void> => {
+            let batch: FusionAccount[] = []
+            const flush = async (): Promise<void> => {
+                if (batch.length === 0) return
+                currentBatch++
+                sent += await this.processOutputBatch(batch, refreshUniqueAttributes, send)
+                processedInLoop += batch.length
+                if (
+                    this.shouldLogBatchProgress(
+                        currentBatch,
+                        totalBatches,
+                        processedInLoop,
+                        totalEligible,
+                        logProgressEveryBatch
+                    )
+                ) {
+                    this.log.setProgress(processedInLoop, totalEligible, 'sent')
                 }
+                batch = []
+                await yieldToEventLoop()
             }
-            const processedInLoop = Math.min(i + batch.length, totalEligible)
-            const currentBatch = Math.floor(i / batchSize) + 1
-            if (
-                currentBatch === 1 ||
-                currentBatch % logProgressEveryBatch === 0 ||
-                currentBatch === totalBatches ||
-                processedInLoop === totalEligible
-            ) {
-                this.log.info(
-                    `Sending accounts progress: batches ${currentBatch}/${totalBatches} | eligible processed ${processedInLoop}/${totalEligible} | sent ${count} | RUN ELAPSED ${PhaseTimer.formatElapsed(
-                        Date.now() - forEachStartedAt
-                    )}`
-                )
+
+            for (const account of accounts) {
+                if (!isEligible(account)) continue
+                batch.push(account)
+                if (batch.length >= batchSize) await flush()
             }
-            await yieldToEventLoop()
+            await flush()
         }
-        this.log.info(
-            `Performance metric: FusionService.forEachISCAccount durationMs=${
-                Date.now() - forEachStartedAt
-            } eligible=${totalEligible} sent=${count} batchSize=${batchSize}`
-        )
-        return count
+
+        await drain(this.run.fusionAccountsIterable())
+        await drain(this.run.allFusionIdentities)
+        return { sent, eligible: totalEligible }
     }
 
     /**
@@ -2035,12 +1270,11 @@ export class FusionService {
      * Resolves all pending operations (correlations, reviews) before building the output,
      * then syncs collection attributes and applies the schema subset filter.
      *
-     * Key / nativeIdentity handling:
-     * - For existing accounts that already have a key (set during creation), the key is
-     *   reused as-is. The nativeIdentity is never changed after creation to prevent
-     *   disconnection between the existing Fusion account and the platform.
-     * - For interim accounts (from processIdentity or processFusionIdentityDecision),
-     *   the key is generated here via {@link AttributeService.getSimpleKey}.
+     * Key / managedKey handling:
+     * - Existing Fusion accounts (reloaded from ISC): `key.simple.id = fusionAccount.managedKey`,
+     *   and the fusion identity attribute is realigned to that managedKey when it has drifted.
+     * - New Managed/Identity accounts: key comes from `getSimpleKey` (fusion identity attribute).
+     * - The managedKey is set by the factory method and never changed afterwards.
      * - When `skipAccountsWithMissingId` is enabled and the identity attribute is empty,
      *   getSimpleKey returns undefined and the account is omitted from the output. This
      *   enables a deliberate pattern: generate an empty identity attribute to prevent
@@ -2054,13 +1288,16 @@ export class FusionService {
         awaitCorrelations = true,
         recomputeCorrelationStatus = true
     ): Promise<StdAccountListOutput | undefined> {
-        await fusionAccount.resolvePendingOperations(awaitCorrelations)
+        await fusionAccount.correlation.resolvePendingOperations(awaitCorrelations)
         // Update correlation status/action based on whatever correlations have resolved so far.
-        // accountUpdate may skip this to preserve explicit entitlement removals in the immediate response.
         if (recomputeCorrelationStatus) {
-            fusionAccount.updateCorrelationStatus()
+            fusionAccount.updateCorrelationStatus(
+                this.accountAssembly.isAggregationAccountListMode()
+                    ? undefined
+                    : () => this.log.recordCorrelatedActionGranted()
+            )
         }
-        // Match forms: ensure this exact row reflects FormService pending state at output time.
+        // Match forms: ensure this exact Fusion account reflects FormService pending state at output time.
         // Global reconcile runs during aggregation, but accountRead and edge paths only guarantee
         // correctness if we re-apply pending candidate + reviewer URLs here (mirrors reviewer
         // handling in processFusionAccount via populateReviewerFusionReviewsFromPending).
@@ -2069,49 +1306,15 @@ export class FusionService {
         // so that the subset and output include current values (e.g. reviewer review URLs).
         fusionAccount.syncCollectionAttributesToBag()
 
-        // Generate and assign key for interim accounts (key postponed from processIdentity/processFusionIdentityDecision)
-        let key = fusionAccount.key
-        if (!key) {
-            key = this.attributes.getSimpleKey(fusionAccount)
-            if (!key) {
-                return undefined
-            }
-            fusionAccount.setKey(key)
+        if (!this.setCoreSchemaAttributes(fusionAccount)) {
+            return undefined
         }
 
         const attributes = this.schemas.getFusionAttributeSubset(fusionAccount.attributes)
-        const schemaAttributes = new Set(this.schemas.listSchemaAttributeNames())
         const disabled = fusionAccount.disabled
-        if (schemaAttributes.has('sources')) {
-            attributes.sources = attrConcat(Array.from(fusionAccount.sources))
-        }
-        if (schemaAttributes.has('accounts')) {
-            attributes.accounts = Array.from(fusionAccount.accountIds)
-        }
-        if (schemaAttributes.has('history')) {
-            attributes.history = fusionAccount.history
-        }
-        if (schemaAttributes.has('missing-accounts')) {
-            attributes['missing-accounts'] = Array.from(fusionAccount.missingAccountIds)
-        }
-        if (schemaAttributes.has('reviews')) {
-            attributes.reviews = Array.from(fusionAccount.reviews)
-        }
-        if (schemaAttributes.has('statuses')) {
-            attributes.statuses = Array.from(fusionAccount.statuses)
-        }
-        if (schemaAttributes.has('actions')) {
-            attributes.actions = Array.from(fusionAccount.actions)
-        }
-        if (fusionAccount.originSource && schemaAttributes.has('originSource')) {
-            attributes.originSource = fusionAccount.originSource
-        }
-        if (fusionAccount.originAccountId && schemaAttributes.has('originAccount')) {
-            attributes.originAccount = fusionAccount.originAccountId
-        }
 
         return {
-            key,
+            key: fusionAccount.key,
             attributes,
             disabled,
         }
@@ -2120,6 +1323,44 @@ export class FusionService {
     // ------------------------------------------------------------------------
     // Private Helper Methods
     // ------------------------------------------------------------------------
+
+    /**
+     * Enforce display attribute overrides and generate/assign a key for interim accounts.
+     * Returns true when the account is ready for output, false when it should be skipped.
+     *
+     * Existing Fusion accounts (reloaded from ISC) always emit `managedKey` as the output key
+     * and realign the fusion identity attribute to it. That keeps single-account refresh from
+     * creating a duplicate when the identity attribute has drifted away from nativeIdentity.
+     * New Managed/Identity accounts still take their key from {@link DefinitionService.getSimpleKey}.
+     */
+    private setCoreSchemaAttributes(fusionAccount: FusionAccount): boolean {
+        // Enforce hosting identity name display override if correlated
+        this.definitionService.applyDisplayAttributeOverride(fusionAccount)
+
+        const managedKey = trimStr(fusionAccount.managedKey)
+        const isExistingFusionAccount =
+            fusionAccount.type === FusionAccountKind.Fusion &&
+            Object.keys(fusionAccount.previousAttributes ?? {}).length > 0
+
+        if (isExistingFusionAccount && managedKey) {
+            const { fusionIdentityAttribute } = this.schemas
+            if (fusionAccount.attributes[fusionIdentityAttribute] !== managedKey) {
+                fusionAccount.attributes[fusionIdentityAttribute] = managedKey
+            }
+            fusionAccount.setKey(SimpleKey(managedKey))
+            return true
+        }
+
+        // Generate and assign key for interim accounts (key postponed from processIdentity/processFusionIdentityDecision)
+        const key = fusionAccount.key ?? this.definitionService.getSimpleKey(fusionAccount)
+        if (!key) {
+            return false
+        }
+        if (!fusionAccount.key) {
+            fusionAccount.setKey(key)
+        }
+        return true
+    }
 
     /**
      * Apply pending fusion Match form URLs and candidate status for this account's identityId.
@@ -2131,44 +1372,17 @@ export class FusionService {
             return
         }
 
-        const pendingCandidates = this.forms.pendingCandidateIdentityIds ?? new Set<string>()
+        const pendingCandidates = this.run.pendingCandidateIdentityIds
         const needsCandidate = pendingCandidates.has(identityId)
         if (needsCandidate) {
-            fusionAccount.addStatus('candidate')
+            fusionAccount.collections.statuses.add(StatusEntitlement.Candidate)
         }
 
-        if (fusionAccount.listReviewerSources().length > 0) {
-            const reviewerUrls = this.forms.pendingReviewUrlsByReviewerId.get(identityId)
+        if (fusionAccount.collections.actions.listReviewerSources().length > 0) {
+            const reviewerUrls = this.run.getReviewerUrls(identityId)
             if (reviewerUrls?.length) {
                 for (const u of reviewerUrls) {
-                    fusionAccount.addFusionReview(u)
-                }
-            }
-        }
-    }
-
-    /**
-     * Queue a low-priority disable operation for a managed account.
-     * Used by the orphan source type when disableNonMatchingAccounts is enabled.
-     */
-    /**
-     * Drops a managed account from the work queue for this run so deferred accounts are not
-     * counted as unprocessed or touched again until the next aggregation reloads them from sources.
-     */
-    private removeManagedAccountFromWorkQueue(account: Account): void {
-        const id = getManagedAccountKeyFromAccount(account)
-        const byId = this.sources.managedAccountsById
-        if (!id || !byId?.has(id)) {
-            return
-        }
-        byId.delete(id)
-        const identityId = account.identityId
-        if (identityId) {
-            const idSet = this.sources.managedAccountsByIdentityId.get(identityId)
-            if (idSet) {
-                idSet.delete(id)
-                if (idSet.size === 0) {
-                    this.sources.managedAccountsByIdentityId.delete(identityId)
+                    fusionAccount.collections.reviews.addFusionReview(u)
                 }
             }
         }
@@ -2176,73 +1390,15 @@ export class FusionService {
 
     /**
      * True when this managed account is already represented on a loaded Fusion account
-     * (platform Fusion row or identity-backed Fusion row), or when its identityId matches
-     * a loaded identity-backed Fusion account.
+     * (platform Fusion account or identity-origin Fusion account), or when its identityId matches
+     * a loaded identity-origin Fusion account.
      *
-     * Uses _linkedAccountKeyIndex (O(1)) when available (set by processManagedAccounts pre-pass),
-     * falling back to a linear scan of fusionAccountMap + fusionIdentityMap for standalone calls.
+     * Uses the linked account key index (O(1)) while managed account processing is active (built by
+     * initializeManagedAccountProcessing, released after the uncorrelated sweep), falling back to a
+     * linear scan of fusionAccountMap + identity-linked Fusion account map for standalone calls.
      */
     private isCorrelatedManagedAccountLinkedInFusion(account: Account): boolean {
-        const key = getManagedAccountKeyFromAccount(account)
-        if (key) {
-            const index = this._linkedAccountKeyIndex
-            if (index) {
-                if (index.has(key)) return true
-            } else {
-                for (const fa of this.fusionAccountMap.values()) {
-                    if (fa.accountIdsSet.has(key) || fa.missingAccountIdsSet.has(key)) return true
-                }
-                for (const fa of this.fusionIdentityMap.values()) {
-                    if (fa.accountIdsSet.has(key) || fa.missingAccountIdsSet.has(key)) return true
-                }
-            }
-        }
-        const identityId = account.identityId
-        if (hasValue(identityId) && this.fusionIdentityMap.has(identityId)) {
-            return true
-        }
-        return false
-    }
-
-    private queueDisableOperation(account: Account): void {
-        if (!this.isAggregationAccountListMode()) {
-            return
-        }
-        const op = this.fireDisableOperation(account)
-            .catch((error) => {
-                const message = error instanceof Error ? error.message : String(error)
-                this.log.warn(
-                    `Disable operation failed for account ${account.name} [${account.sourceName}]: ${message}`
-                )
-            })
-            .finally(() => {
-                this.pendingDisableOperations.delete(op)
-            })
-        this.pendingDisableOperations.add(op)
-    }
-
-    private async finalizeAuthoritativeUnmatched(fusionAccount: FusionAccount): Promise<FusionAccount> {
-        fusionAccount.setNonMatched()
-        await this.applyPerSourceCorrelationIfNeeded(fusionAccount)
-        this.setFusionAccount(fusionAccount)
-        if (this.isDeferredMatchingEnabledForSource(fusionAccount.sourceName)) {
-            this.registerCurrentRunUnmatchedCandidate(fusionAccount)
-        }
-        return fusionAccount
-    }
-
-    private registerCurrentRunUnmatchedCandidate(fusionAccount: FusionAccount): void {
-        const { nativeIdentity } = fusionAccount
-        if (!nativeIdentity || !this.isDeferredMatchingEnabledForSource(fusionAccount.sourceName)) return
-        const sourceKey = this.deferredMatchingSourceKey(fusionAccount.sourceName)
-        if (!sourceKey) return
-        const setForSource = this.currentRunUnmatchedFusionNativeIdentitiesBySource.get(sourceKey) ?? new Set<string>()
-        setForSource.add(nativeIdentity)
-        this.currentRunUnmatchedFusionNativeIdentitiesBySource.set(sourceKey, setForSource)
-    }
-
-    private deferredMatchingSourceKey(sourceName: string | null | undefined): string {
-        return sourceName ?? ''
+        return isManagedAccountLinkedInFusion(account, this.run)
     }
 
     /**
@@ -2258,23 +1414,48 @@ export class FusionService {
         if (account.disabled) {
             return
         }
-        this.log.info(`Firing low-priority disable for account: ${account.name} [${account.sourceName}] (${accountId})`)
+        this.log.detail({
+            action: 'firing low-priority disable',
+            account: account.name,
+            source: account.sourceName,
+            accountId,
+        })
         await this.sources.fireDisableAccount(accountId)
     }
 
+    /** Resolve a reviewer fusion account by ISC identity id (identity map or managed-key index). */
+    private findFusionAccountForReviewerIdentity(identityId: string): FusionAccount | undefined {
+        const fromIdentityMap = this.run.getFusionIdentity(identityId)
+        if (fromIdentityMap) return fromIdentityMap
+        for (const account of this.run.fusionAccountsIterable()) {
+            if (account.identityId === identityId) return account
+        }
+        return undefined
+    }
+
     /**
-     * Prune deleted managed-account references only when we have an account-complete view:
-     * - StdAccountList: full managed-source inventory
-     * - Single-account rebuild commands: targeted inventory for the account being rebuilt
+     * Resolve or create an identity-origin Fusion account for a global reviewer.
+     * Global owners often sit outside the configured identity scope, so this path
+     * fetches the ISC identity directly and materializes a Fusion account when needed.
      */
-    private shouldPruneDeletedManagedAccounts(): boolean {
-        return (
-            this.isAggregationAccountListMode() ||
-            this.commandType === StandardCommand.StdAccountRead ||
-            this.commandType === StandardCommand.StdAccountUpdate ||
-            this.commandType === StandardCommand.StdAccountEnable ||
-            this.commandType === StandardCommand.StdAccountDisable
-        )
+    private async resolveGlobalReviewerFusionAccount(reviewerId: string): Promise<FusionAccount | undefined> {
+        let reviewer = this.findFusionAccountForReviewerIdentity(reviewerId)
+        if (reviewer) return reviewer
+
+        const identity = await this.identities.ensureIdentityById(reviewerId)
+        if (!identity) return undefined
+        if (identity.protected) {
+            this.log.warn(`Global reviewer identity ${reviewerId} is protected; skipping reviewer registration.`)
+            return undefined
+        }
+
+        this.identities.markIdentityInScope(reviewerId)
+
+        reviewer = this.findFusionAccountForReviewerIdentity(reviewerId)
+        if (reviewer) return reviewer
+
+        const processed = await this.processIdentity(identity)
+        return processed ?? this.findFusionAccountForReviewerIdentity(reviewerId)
     }
 
     /**
@@ -2285,10 +1466,10 @@ export class FusionService {
      */
     private setReviewerForSource(fusionAccount: FusionAccount, sourceId: string): void {
         this.log.debug(`Setting reviewer for ${fusionAccount.name} -> sourceId=${sourceId}`)
-        fusionAccount.setSourceReviewer(sourceId)
-        const reviewers: Set<FusionAccount> = this.reviewersBySourceId.get(sourceId) ?? new Set()
+        fusionAccount.collections.actions.setSourceReviewer(sourceId)
+        const reviewers: Set<FusionAccount> = this.run.reviewersBySourceId.get(sourceId) ?? new Set()
         reviewers.add(fusionAccount)
-        this.reviewersBySourceId.set(sourceId, reviewers)
+        this.run.reviewersBySourceId.set(sourceId, reviewers)
     }
 
     /**
@@ -2296,13 +1477,87 @@ export class FusionService {
      * Clears existing reviews so only current-run pending URLs are included.
      */
     private populateReviewerFusionReviewsFromPending(reviewer: FusionAccount): void {
-        reviewer.clearFusionReviews()
+        reviewer.collections.reviews.clearFusionReviews()
         const identityId = reviewer.identityId
         if (!identityId) return
-        const urls = this.forms.pendingReviewUrlsByReviewerId.get(identityId)
+        const urls = this.run.getReviewerUrls(identityId)
         if (!urls?.length) return
         for (const url of urls) {
-            reviewer.addFusionReview(url)
+            reviewer.collections.reviews.addFusionReview(url)
+        }
+    }
+
+    /**
+     * Build the sources-by-name lookup and, when the fusion owner acts as a global reviewer,
+     * register every managed source as a reviewer source and populate pending reviews.
+     */
+
+    /**
+     * Hydrate fusion source owners and mark them in aggregation scope before persisted
+     * identity-origin Fusion accounts are processed. Without this, a global reviewer Fusion account
+     * from a prior run can be marked orphan when the owner sits outside identityScopeQuery.
+     */
+    public cacheGlobalOwnerIdentityIds(ids: string[]): void {
+        this.globalOwnerIdentityIdsCache = ids
+    }
+
+    private async resolveGlobalOwnerIdentityIds(): Promise<string[]> {
+        if (this.globalOwnerIdentityIdsCache !== undefined) {
+            return this.globalOwnerIdentityIdsCache
+        }
+        const ids = await this.sources.fetchGlobalOwnerIdentityIds()
+        this.globalOwnerIdentityIdsCache = ids
+        return ids
+    }
+
+    public async ensureGlobalReviewerOwnersInScope(): Promise<void> {
+        if (!this.fusionOwnerIsGlobalReviewer) {
+            return
+        }
+
+        const globalOwnerIds = await this.resolveGlobalOwnerIdentityIds()
+        if (globalOwnerIds.length === 0) {
+            return
+        }
+
+        for (const ownerId of globalOwnerIds) {
+            await this.identities.ensureIdentityById(ownerId)
+            this.identities.markIdentityInScope(ownerId)
+        }
+    }
+
+    public async initializeSourceReviewers(): Promise<void> {
+        this.run.sourcesByName.clear()
+        for (const source of this.sources.managedSources) {
+            this.run.sourcesByName.set(source.name, source)
+        }
+
+        if (!this.fusionOwnerIsGlobalReviewer) {
+            return
+        }
+
+        const globalOwnerIds = await this.resolveGlobalOwnerIdentityIds()
+        if (globalOwnerIds.length === 0) {
+            this.log.warn(
+                'Owners are global reviewers is enabled but no Fusion source owner identity IDs were resolved. ' +
+                    'Configure a Fusion source owner (or governance group) or assign per-source reviewer entitlements.'
+            )
+            return
+        }
+
+        for (const reviewerId of globalOwnerIds) {
+            const reviewer = await this.resolveGlobalReviewerFusionAccount(reviewerId)
+            if (!reviewer) {
+                this.log.warn(
+                    `Global reviewer identity ${reviewerId} is not available as a Fusion identity; ` +
+                        'skipping global reviewer registration for this identity.'
+                )
+                continue
+            }
+            for (const source of this.sources.managedSources) {
+                this.setReviewerForSource(reviewer, source.id!)
+            }
+            this.populateReviewerFusionReviewsFromPending(reviewer)
         }
     }
 
@@ -2312,273 +1567,334 @@ export class FusionService {
      * @param account - The managed source account to pre-process
      * @returns FusionAccount with basic attributes mapped and non-unique attributes refreshed
      */
-    private async preProcessManagedAccount(account: Account): Promise<FusionAccount> {
-        let identity = undefined
-        if ((account as any).identity?.id) {
-            identity = this.identities.getIdentityById((account as any).identity.id)
-            if (identity && identity.name) {
-                ;(account as any).identity.name = identity.name
-            }
-        }
-
-        const fusionAccount = FusionAccount.fromManagedAccount(account)
-        if (identity) {
-            fusionAccount.addIdentityLayer(identity)
-            fusionAccount.setName(identity.displayName)
-        }
-
-        this.log.debug(`Pre-processing managed account: ${account.name} [${account.sourceName}]`)
-
-        this.attributes.mapAttributes(fusionAccount)
-        await this.attributes.refreshNormalAttributes(fusionAccount)
-        this.attributes.refreshReverseCorrelationAttributes(fusionAccount)
-
-        return fusionAccount
-    }
-
-    /**
-     * Returns an iterable over fusion identity accounts.
-     * Avoids creating a temporary array when only iteration is needed (e.g. scoring).
-     */
-    public get fusionIdentities(): Iterable<FusionAccount> {
-        return this.fusionIdentityMap.values()
+    public async preProcessManagedAccount(account: Account): Promise<FusionAccount> {
+        return this.accountAssembly.assembleManagedAccount(account)
     }
 
     /**
      * Returns an iterable over fusion identities, skipping those whose identityId is in `excludeIds`.
      * Used to filter already auto-assigned identities during managed account scoring.
      */
-    private *fusionIdentitiesExcluding(excludeIds: ReadonlySet<string>): Iterable<FusionAccount> {
-        for (const identity of this.fusionIdentityMap.values()) {
+    public *fusionIdentitiesExcluding(excludeIds: ReadonlySet<string>): Iterable<FusionAccount> {
+        for (const identity of this.run.allFusionIdentities) {
             if (!identity.identityId || !excludeIds.has(identity.identityId)) {
                 yield identity
             }
         }
     }
 
-    public currentRunUnmatchedCandidatesForSource(sourceName: string | null | undefined): Iterable<FusionAccount> {
-        return this._currentRunUnmatchedCandidatesIterableForSource(this.deferredMatchingSourceKey(sourceName))
-    }
-
-    /** Generator that yields unmatched candidates without allocating intermediate arrays. */
-    private *_currentRunUnmatchedCandidatesIterableForSource(sourceKey: string): Iterable<FusionAccount> {
-        const sourceCandidates = this.currentRunUnmatchedFusionNativeIdentitiesBySource.get(sourceKey)
-        if (!sourceCandidates) return
-        for (const nativeIdentity of sourceCandidates) {
-            const account = this.fusionAccountMap.get(nativeIdentity)
-            if (account) yield account
+    private ensureManagedAccountProcessingInitialized(): void {
+        if (this.run.managedAccountProcessingState !== 'initialized') {
+            throw new Error('initializeManagedAccountProcessing must be called before managed account processing')
         }
     }
 
-    /**
-     * Get all fusion accounts keyed by native identity as an array.
-     * Note: Creates a new array on each access.
-     */
-    public get fusionAccounts(): FusionAccount[] {
-        return mapValuesToArray(this.fusionAccountMap)
+    /** Initialize managed account processing state: rebuilt trigram index, linked account key index, and reviewer validation. */
+    public async initializeManagedAccountProcessing(): Promise<void> {
+        if (this.run.managedAccountProcessingState !== 'idle') {
+            throw new Error('Managed account processing already initialized')
+        }
+        const map = this.run.managedAccountsById
+        assert(map, 'Managed accounts have not been loaded')
+
+        this.run.startManagedAccountProcessing(Math.max(1, getManagedAccountsBatchSize(this.config)))
+
+        this.requireTracker().newManagedAccountsCount = map.size
+        this.run.clearDeferredCandidates()
+        this.run.resetScoringState()
+
+        await forEachIterableChunked(this.run.fusionAccountMap.values(), (fusionAccount) => {
+            this.run.registerPersistedDeferredCandidate(fusionAccount)
+        })
+        await forEachIterableChunked(this.run.allFusionIdentities, (fusionAccount) => {
+            this.run.registerPersistedDeferredCandidate(fusionAccount)
+        })
+
+        this.validateManagedSourceReviewers()
+
+        // Build the trigram blocking index over all currently-loaded fusion identities so that
+        // each managed account can skip the vast majority of identity comparisons.
+        // The index is rebuilt each run (identity pool may change between runs).
+        if (typeof this.matchingService.buildTrigramIndexAsync === 'function') {
+            await this.matchingService.buildTrigramIndexAsync(this.run.allFusionIdentities)
+        } else {
+            this.matchingService.buildTrigramIndex(this.run.allFusionIdentities)
+        }
+
+        await this.buildLinkedAccountKeyIndex()
     }
 
-    /** Total number of fusion accounts (correlated identities + uncorrelated accounts) */
-    public get totalFusionAccountCount(): number {
-        return this.fusionIdentityMap.size + this.fusionAccountMap.size
+    /** Correlated account sweep: resolve linked/correlated managed accounts before uncorrelated scoring. */
+
+    /**
+     * Bulk-register unique attribute values for record sources with match disabled, streaming
+     * eligible accounts in bounded `4,096`-account chunks and claiming each chunk from the work
+     * queue before advancing. Short-circuits without scanning `managedAccountsById` when no
+     * configured `SourceType.Record` source has Match scoring disabled.
+     */
+    public async processRecordUniqueRegistration(): Promise<{ registered: number }> {
+        this.ensureManagedAccountProcessingInitialized()
+
+        let hasMatchDisabledRecordSource = false
+        for (const sourceInfo of this.run.sourcesByName.values()) {
+            if (
+                sourceInfo.sourceType === SourceType.Record &&
+                !isRecordMatchingEnabledForSource(sourceInfo.name, this.run.sourcesByName)
+            ) {
+                hasMatchDisabledRecordSource = true
+                break
+            }
+        }
+        if (!hasMatchDisabledRecordSource) {
+            return { registered: 0 }
+        }
+
+        const map = this.run.managedAccountsById
+        const totalQueueSize = map.size
+        const yieldEvery = getManagedAccountEventLoopYieldEvery(this.config)
+        let yieldCounter = 0
+        let totalProcessed = 0
+        let totalRegistered = 0
+        let chunk: Account[] = []
+
+        const flushChunk = async (currentChunk: Account[]): Promise<void> => {
+            if (totalProcessed === 0) {
+                this.log.detail({
+                    action: 'registering unique attribute values',
+                    count: totalQueueSize,
+                })
+            }
+            const chunkOffset = totalProcessed
+            const registered = await this.definitionService.registerUniqueValuesFromRecordManagedAccounts(
+                currentChunk,
+                this.mappingService,
+                this.run,
+                {
+                    onProgress: (done, total) =>
+                        this.log.setProgress(
+                            chunkOffset + done,
+                            Math.max(chunkOffset + total, totalQueueSize),
+                            'registered'
+                        ),
+                }
+            )
+            for (const account of currentChunk) {
+                const key = getManagedAccountKeyFromAccount(account)
+                if (key) {
+                    this.run.claimAccount(key, account.identityId)
+                }
+            }
+            totalProcessed += currentChunk.length
+            totalRegistered += registered
+        }
+
+        for (const account of map.values()) {
+            if (yieldEvery > 0 && ++yieldCounter >= yieldEvery) {
+                yieldCounter = 0
+                await yieldToEventLoop()
+            }
+            if (!account.sourceName) continue
+            const sourceInfo = this.run.sourcesByName.get(account.sourceName)
+            if (sourceInfo?.sourceType !== SourceType.Record) continue
+            if (isRecordMatchingEnabledForSource(account.sourceName, this.run.sourcesByName)) continue
+            chunk.push(account)
+            if (chunk.length >= UNCORRELATED_SWEEP_CHUNK_SIZE) {
+                const currentChunk = chunk
+                chunk = []
+                await flushChunk(currentChunk)
+            }
+        }
+
+        if (chunk.length > 0) {
+            await flushChunk(chunk)
+        }
+
+        if (totalProcessed === 0) {
+            return { registered: 0 }
+        }
+
+        this.log.recordEvent('recordUniqueRegistered', { count: totalRegistered })
+        this.log.detail({
+            action: 'record unique registration complete',
+            registered: totalRegistered,
+        })
+        return { registered: totalRegistered }
+    }
+
+    public async processCorrelatedManagedAccounts(): Promise<void> {
+        this.ensureManagedAccountProcessingInitialized()
+        const map = this.run.managedAccountsById
+        await this.runCorrelatedAccountSweep(map)
     }
 
     /**
-     * Get reviewers by source ID map
+     * Uncorrelated scoring sweep: streams remaining work-queue entries in bounded chunks
+     * (`4,096` accounts per chunk) after the correlated account sweep so V8 heap stays bounded.
+     *
+     * @returns Processed count and match scoring duration for metric emission.
      */
-    public get reviewersBySourceId(): Map<string, Set<FusionAccount>> {
-        return this._reviewersBySourceId
+    public async processUncorrelatedManagedAccounts(): Promise<{ processed: number; matchScoringMs: number }> {
+        this.ensureManagedAccountProcessingInitialized()
+        const map = this.run.managedAccountsById
+        const totalQueueSize = map.size
+        this.log.detail({
+            action: 'processing uncorrelated managed accounts',
+            count: totalQueueSize,
+        })
+
+        const batchSize = this.run.managedAccountProcessingBatchSize
+        const yieldEvery = getManagedAccountEventLoopYieldEvery(this.config)
+        let yieldCounter = 0
+        let processed = 0
+        let chunkOffset = 0
+        let chunk: Account[] = []
+
+        for (const account of map.values()) {
+            chunk.push(account)
+            if (yieldEvery > 0 && ++yieldCounter >= yieldEvery) {
+                yieldCounter = 0
+                await yieldToEventLoop()
+            }
+            if (chunk.length >= UNCORRELATED_SWEEP_CHUNK_SIZE) {
+                const currentChunk = chunk
+                chunk = []
+                processed += await this.runUncorrelatedManagedAccountSweep(currentChunk, batchSize, {
+                    progressOffset: chunkOffset,
+                    progressTotal: totalQueueSize,
+                })
+                chunkOffset += currentChunk.length
+            }
+        }
+
+        if (chunk.length > 0) {
+            processed += await this.runUncorrelatedManagedAccountSweep(chunk, batchSize, {
+                progressOffset: chunkOffset,
+                progressTotal: totalQueueSize,
+            })
+        }
+
+        // Released only after the uncorrelated sweep: its pre-score gate checks every queued account
+        // for an existing Fusion link, and without the index each check scans every loaded Fusion account.
+        this.run.clearLinkedAccountIndex()
+        this.run.resetManagedAccountProcessing()
+        return { processed, matchScoringMs: this.run.matchScoringMs }
     }
 
     /**
      * Records conflicting correlated Fusion accounts and logs warning guidance.
      */
-    private trackConflictingFusionIdentity(
-        identityId: string,
-        existingAccount: FusionAccount,
-        newAccount: FusionAccount
-    ): void {
-        let accounts = this.conflictingFusionIdentityAccounts.get(identityId)
-        if (!accounts) {
-            accounts = new Map()
-            this.conflictingFusionIdentityAccounts.set(identityId, accounts)
-        }
-
-        const existingKey = getFusionIdentityConflictTrackingKey(existingAccount)
-        const newKey = getFusionIdentityConflictTrackingKey(newAccount)
-        accounts.set(existingKey, existingAccount.name || existingAccount.displayName || existingKey)
-        accounts.set(newKey, newAccount.name || newAccount.displayName || newKey)
-
-        const accountLabels = Array.from(accounts.entries()).map(
-            ([nativeIdentity, name]) => `${name} (${nativeIdentity})`
-        )
-        this.log.warn(
-            `More than one Fusion account was found for identity ${identityId} (${accounts.size} account(s)): ${accountLabels.join(', ')}. ` +
-                'This is generally caused by non-unique account names. Please review the configuration and consider using a unique attribute for the account name.'
-        )
-    }
-
-    /**
-     * Set a fusion account, automatically determining whether to add it as a fusion account
-     * or fusion identity based solely on whether it has an identityId.
-     *
-     * - If the account has an identityId → added to fusionIdentityMap (keyed by identityId)
-     * - Otherwise → added to fusionAccountMap (keyed by nativeIdentity)
-     *
-     * Routing is intentionally independent of the `uncorrelated` flag. Uncorrelated managed
-     * accounts (pending correlation) do not negate the identity association — keeping identity-
-     * linked accounts in fusionIdentityMap is what allows processIdentities to skip them via
-     * `fusionIdentityMap.has(identityId)`, preventing spurious duplicate baseline creation.
-     * This is consistent with preProcessFusionAccounts, where `_uncorrelated` is never set
-     * during the bare fromFusionAccount build so all accounts with identityId land here.
-     */
     public setFusionAccount(fusionAccount: FusionAccount): void {
-        const identityId = fusionAccount.identityId
-        const hasIdentityId = hasValue(identityId)
+        this.accountAssembly.registerFusionAccount(fusionAccount)
+    }
 
-        if (hasIdentityId) {
-            const existingFusionAccount = this.fusionIdentityMap.get(identityId!)
-            const existingKey = existingFusionAccount
-                ? getFusionIdentityConflictTrackingKey(existingFusionAccount)
-                : undefined
-            const incomingKey = getFusionIdentityConflictTrackingKey(fusionAccount)
-            if (existingFusionAccount && existingKey !== incomingKey) {
-                this.trackConflictingFusionIdentity(identityId!, existingFusionAccount, fusionAccount)
-            }
-            // Add to fusion identity map, keyed by identityId (correlated account)
-            // identityId is guaranteed to be a string here due to hasIdentityId check
-            this.fusionIdentityMap.set(identityId!, fusionAccount)
-        } else {
-            // Add to fusion account map, keyed by nativeIdentity (uncorrelated account)
-            // This indicates a non-identity fusion account (no identityId)
-            assert(
-                fusionAccount.nativeIdentity,
-                'Fusion account must have a nativeIdentity to be added to fusion account map'
-            )
-            this.fusionAccountMap.set(fusionAccount.nativeIdentity, fusionAccount)
+    public buildFusionBlend(fusionAccount: FusionAccount, account: Account): FusionReportBlend {
+        const sourceName = account.sourceName ?? ''
+        const nativeIdentity = trimStr(account.nativeIdentity) ?? ''
+        const blendedAccountName = trimStr(account.name) || nativeIdentity || account.id || ''
+        const blendedAccountId = resolveManagedAccountIscIdForReport(
+            getManagedAccountKeyFromAccount(account),
+            this.sources,
+            this.run,
+            { storedIscAccountId: account.id }
+        )
+        return {
+            accountName: fusionAccount.name ?? fusionAccount.identityId ?? 'Unknown',
+            accountUrl: fusionAccount.identityId ? this.urlContext.identity(fusionAccount.identityId) : undefined,
+            blendedAccountName,
+            blendedAccountUrl: blendedAccountId
+                ? this.urlContext.accountManagement(blendedAccountId, account.isMachine === true)
+                : undefined,
+            blendedSource: sourceName,
         }
     }
 
     /**
-     * Retrieves a fusion account by its native identity (unique key).
+     * Retrieves a fusion account by its managedKey (unique key).
      *
-     * @param nativeIdentity - The native identity string to look up
+     * @param managedKey - The managedKey string to look up
      * @returns The fusion account, or undefined if not found
      */
-    public getFusionAccountByNativeIdentity(nativeIdentity: string): FusionAccount | undefined {
-        return this.fusionAccountMap.get(nativeIdentity)
+    public getFusionAccountByManagedKey(managedKey: string): FusionAccount | undefined {
+        return this.run.getFusionAccountByManagedKey(managedKey)
     }
 
     /**
      * Generate a fusion report with all accounts that have matches.
      *
      * Memory Optimization:
-     * After generating the report, this method clears the analyzedNonMatchReportData
-     * and matchAccounts arrays to free memory. These arrays hold
-     * references to all managed accounts that were analyzed during processManagedAccounts,
-     * which could be thousands of objects. Clearing them as soon as the report is
-     * generated significantly reduces memory footprint.
+     * After generating the report, this method clears the tracker to free memory.
+     * Callers that build an additional report from the same tracker afterwards must
+     * pass `clearTracker: false` so the later build still sees the match accounts.
      *
-     * @param includeNonMatches - When true, append per-account rows for managed non-matches (e.g. custom:dryrun). Email reports omit these.
+     * @param tracker - The AggregationTracker instance to build the report from
+     * @param includeNonMatches - When true, append per-account rows for managed non-matches. Email reports omit these.
      * @param stats - Optional processing statistics to include in the report
+     * @param options - `clearTracker` (default true) controls tracker reset after the build
      * @returns Complete fusion report with match/non-match accounts
      */
-    public generateReport(includeNonMatches: boolean = false, stats?: FusionReportStats): FusionReport {
-        const accounts: FusionReportAccount[] = []
-        const warnings = buildIdentityConflictWarningsFromMap(this.conflictingFusionIdentityAccounts)
+    public generateReport(
+        tracker: AggregationTracker,
+        includeNonMatches: boolean = false,
+        stats?: FusionReportStats,
+        options?: { clearTracker?: boolean }
+    ): FusionReport {
+        const report = buildFusionReport(
+            {
+                conflictingFusionIdentityAccounts: tracker.conflictingFusionIdentityAccounts,
+                matchAccounts: tracker.matchAccounts,
+                failedMatchingAccounts: tracker.failedMatchingAccounts,
+                deferredMatchReportData: tracker.deferredMatchReportData,
+                analyzedNonMatchReportData: tracker.analyzedNonMatchReportData,
+                newManagedAccountsCount: tracker.newManagedAccountsCount,
+                urlContext: this.urlContext,
+                sourcesByName: this.run.sourcesByName,
+                reportAttributes: this.reportAttributes,
+                fusionIdentityComparisonsByAccount: tracker.fusionIdentityComparisonsByAccount,
+                sources: this.sources,
+                fusionEnableAutoMerge: this.config.fusionEnableAutoMerge,
+                fusionAutoMergeScore: this.config.fusionAutoMergeScore,
+                fusionMaxCandidatesForForm: this.config.fusionMaxCandidatesForForm,
+            },
+            includeNonMatches,
+            stats
+        )
 
-        // Report on managed accounts with matches (forms created)
-        for (const fusionAccount of this.matchAccounts) {
-            const fusionMatches = fusionAccount.fusionMatches
-            if (fusionMatches && fusionMatches.length > 0) {
-                const matches = fusionMatches.map((match) => ({
-                    ...fusionReportMatchCandidateAccountFields(match),
-                    identityName: match.identityName,
-                    identityId: match.identityId,
-                    identityUrl: this.urlContext.identity(match.identityId),
-                    isMatch: true,
-                    candidateType: match.candidateType,
-                    exact: isExactAttributeMatchScores(match.scores),
-                    scores: mapScoreReportsForFusionReport(match.scores),
-                }))
-                // Release fusionIdentity refs after extracting report data (on-demand report path)
-                fusionAccount.clearFusionIdentityReferences()
-
-                const sourceInfo = this.sourcesByName.get(fusionAccount.sourceName)
-                accounts.push({
-                    ...buildMinimalFusionReportAccount(
-                        fusionAccount,
-                        this.urlContext,
-                        sourceInfo?.sourceType,
-                        this.reportAttributes,
-                        undefined,
-                        this.resolveReportAccountId(fusionAccount)
-                    ),
-                    fusionIdentityComparisons: this.fusionIdentityComparisonsByAccount.get(fusionAccount) ?? 0,
-                    matches,
-                })
-            }
+        if (tracker.fusionBlends.length > 0) {
+            report.fusionBlends = [...tracker.fusionBlends]
         }
 
-        // Sort in-place — these arrays are cleared just below, so no copy is needed.
-        this.failedMatchingAccounts.sort((a, b) => a.accountName.localeCompare(b.accountName))
-
-        this.deferredMatchReportData.sort((a, b) => a.accountName.localeCompare(b.accountName))
-        for (const deferredAccount of this.deferredMatchReportData) {
-            deferredAccount.deferred = true
+        if (options?.clearTracker ?? true) {
+            tracker.clear()
         }
-
-        // Include non-matches if requested
-        const nonMatchAccounts: FusionReportAccount[] = includeNonMatches ? this.generateNonMatchAccounts() : []
-
-        // Sort matches alphabetically by account name
-        accounts.sort((a, b) => a.accountName.localeCompare(b.accountName))
-
-        // Combine: identity-backed matches, deferred matches, failed matchings, then non-matches
-        const allAccounts = [
-            ...accounts,
-            ...this.deferredMatchReportData,
-            ...this.failedMatchingAccounts,
-            ...nonMatchAccounts,
-        ]
-
-        const matchAccountCount = accounts.length + this.deferredMatchReportData.length
-
-        const report: FusionReport = {
-            accounts: allAccounts,
-            totalAccounts: this.newManagedAccountsCount,
-            matches: matchAccountCount,
-            reportDate: new Date(),
-            stats,
-            warnings,
-        }
-
-        // Release memory from analyzed accounts after report generation
-        this.log.debug('Clearing analyzed managed accounts from memory')
-        this.analyzedNonMatchReportData = []
-        this.matchAccounts = []
-        this.deferredMatchReportData = []
-        this.failedMatchingAccounts = []
-        this.conflictingFusionIdentityAccounts = new Map()
 
         return report
     }
 
     /**
-     * Generate non-match accounts for reporting.
-     * Uses pre-built minimal report entries; no filtering needed.
+     * Builds matching-results snapshot for record mode without clearing the tracker.
      */
-    private generateNonMatchAccounts(): FusionReportAccount[] {
-        const nonMatchAccounts = [...this.analyzedNonMatchReportData]
-        nonMatchAccounts.sort((a, b) => a.accountName.localeCompare(b.accountName))
-        return nonMatchAccounts
-    }
-
-    private hasIdentityBackedMatches(fusionAccount: FusionAccount): boolean {
-        return fusionAccount.fusionMatches.some((match) => (match.candidateType ?? 'identity') === 'identity')
-    }
-
-    private hasNewUnmatchedPeerMatches(fusionAccount: FusionAccount): boolean {
-        return fusionAccount.fusionMatches.some((match) => match.candidateType === 'new-unmatched')
+    public buildMatchingResultsSnapshot(
+        tracker: AggregationTracker,
+        options?: { sweepSummary?: MatchingResultsSweepSummary; stepId?: string; operation?: string }
+    ): MatchingResultsSnapshot {
+        return buildMatchingResultsSnapshotFromState(
+            {
+                conflictingFusionIdentityAccounts: tracker.conflictingFusionIdentityAccounts,
+                matchAccounts: tracker.matchAccounts,
+                failedMatchingAccounts: tracker.failedMatchingAccounts,
+                deferredMatchReportData: tracker.deferredMatchReportData,
+                analyzedNonMatchReportData: tracker.analyzedNonMatchReportData,
+                newManagedAccountsCount: tracker.newManagedAccountsCount,
+                urlContext: this.urlContext,
+                sourcesByName: this.run.sourcesByName,
+                reportAttributes: this.reportAttributes,
+                fusionIdentityComparisonsByAccount: tracker.fusionIdentityComparisonsByAccount,
+                sources: this.sources,
+                fusionEnableAutoMerge: this.config.fusionEnableAutoMerge,
+                fusionAutoMergeScore: this.config.fusionAutoMergeScore,
+                fusionMaxCandidatesForForm: this.config.fusionMaxCandidatesForForm,
+            },
+            options
+        )
     }
 }

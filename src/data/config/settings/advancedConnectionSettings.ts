@@ -4,38 +4,55 @@
 import { extractBoolean } from '../../../utils/attributes'
 import { internalConfig } from '../internal'
 import { connectorSpecInitialValues as matchingInitialValues } from './matchingSettings'
-import type { FusionConfigBuild } from '../types'
+import type { AdvancedConnectionSettingsSection } from '../../../model/config'
 
 export const connectorSpecInitialValues = {
     provisioningTimeout: 300,
-    managedAccountsBatchSize: 100,
-    enableQueue: true,
-    enableRetry: true,
     maxRetries: 20,
     requestsPerSecond: 10,
-    maxConcurrentRequests: 10,
-    processingWait: 60,
-    retryDelay: 1000,
-    batchSize: 250,
+    maxConcurrentRequests: 20,
+    parallelBatchSize: 16,
+    processingWait: 180,
+    heartbeatInterval: 10,
 } as const
 
 export const runtimeDefaults = {
-    parallelBatchSize: 8,
+    maxRetries: internalConfig.clientService.retriesConstant,
+    requestsPerSecond: connectorSpecInitialValues.requestsPerSecond,
+    maxConcurrentRequests: connectorSpecInitialValues.maxConcurrentRequests,
+    parallelBatchSize: connectorSpecInitialValues.parallelBatchSize,
+    enablePriority: matchingInitialValues.enablePriority,
+    processingWait: internalConfig.clientService.processingWaitConstant,
+    provisioningTimeout: connectorSpecInitialValues.provisioningTimeout,
+    statsLoggingIntervalMs: connectorSpecInitialValues.heartbeatInterval * 1000,
 } as const
 
-export function applySettings(config: FusionConfigBuild): void {
-    config.enableQueue = extractBoolean(config, 'enableQueue') ?? connectorSpecInitialValues.enableQueue
-    config.enableRetry = extractBoolean(config, 'enableRetry') ?? connectorSpecInitialValues.enableRetry
-    config.maxRetries = config.maxRetries ?? internalConfig.clientService.retriesConstant
-    config.requestsPerSecond = config.requestsPerSecond ?? connectorSpecInitialValues.requestsPerSecond
-    config.maxConcurrentRequests = config.maxConcurrentRequests ?? connectorSpecInitialValues.maxConcurrentRequests
-    config.retryDelay = config.retryDelay ?? connectorSpecInitialValues.retryDelay
-    config.parallelBatchSize = config.parallelBatchSize ?? runtimeDefaults.parallelBatchSize
-    config.pageSize = config.batchSize ?? internalConfig.clientService.pageSize
-    config.enablePriority = extractBoolean(config, 'enablePriority') ?? matchingInitialValues.enablePriority
-    const processingWaitSeconds =
-        config.processingWait !== undefined
-            ? config.processingWait
-            : internalConfig.clientService.processingWaitConstant / 1000
-    config.processingWait = processingWaitSeconds * 1000
+export type AdvancedConnectionSettingsReadResult = AdvancedConnectionSettingsSection & {
+    statsLoggingIntervalMs: number
 }
+
+export function readSettings(raw: Record<string, unknown>): AdvancedConnectionSettingsReadResult {
+    const requestedProcessingWaitMs =
+        raw.processingWait !== undefined
+            ? (raw.processingWait as number) * 1000
+            : runtimeDefaults.processingWait
+    // ISC keep-alive cannot exceed 180s; default equals that cap.
+    const processingWaitMs = Math.min(requestedProcessingWaitMs, runtimeDefaults.processingWait)
+
+    const statsLoggingIntervalMs =
+        raw.heartbeatInterval !== undefined
+            ? (raw.heartbeatInterval as number) * 1000
+            : runtimeDefaults.statsLoggingIntervalMs
+
+    return {
+        maxRetries: (raw.maxRetries as number | undefined) ?? runtimeDefaults.maxRetries,
+        requestsPerSecond: (raw.requestsPerSecond as number | undefined) ?? runtimeDefaults.requestsPerSecond,
+        maxConcurrentRequests: (raw.maxConcurrentRequests as number | undefined) ?? runtimeDefaults.maxConcurrentRequests,
+        parallelBatchSize: (raw.parallelBatchSize as number | undefined) ?? runtimeDefaults.parallelBatchSize,
+        enablePriority: extractBoolean(raw, 'enablePriority') ?? runtimeDefaults.enablePriority,
+        processingWait: processingWaitMs,
+        provisioningTimeout: (raw.provisioningTimeout as number | undefined) ?? runtimeDefaults.provisioningTimeout,
+        statsLoggingIntervalMs,
+    }
+}
+

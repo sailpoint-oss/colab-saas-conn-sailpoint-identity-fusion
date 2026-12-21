@@ -14,20 +14,32 @@ export type FusionManagedAccountInfo = {
     schema: { id: string }
 }
 
+/** Correlated platform identity information at runtime. */
+export interface IdentityInfo {
+    id: string
+    name: string
+    displayName: string
+}
+
+
 /**
  * Container for all attribute layers associated with a fusion account.
  * Tracks current and previous attribute values, identity attributes,
  * and per-source account attribute arrays for merge operations.
  */
 export type FusionAttributeBag = {
-    /** Attributes from the previous aggregation run (used for change detection) */
+    /** Attributes from the previous aggregation (used for change detection) */
     previous: Attributes
     /** Current computed attributes (result of mapping + generation) */
     current: Attributes
     /** Attributes from the correlated ISC identity */
     identity: Attributes
     /** Flat list of attribute objects from all managed source accounts */
-    accounts: Attributes[]
+    sourceAccountContexts: Attributes[]
     /** Attribute objects grouped by source name (supports multi-account-per-source scenarios) */
     sources: Map<string, Attributes[]>
 }
+
+
+
+

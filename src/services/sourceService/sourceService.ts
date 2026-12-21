@@ -1,58 +1,64 @@
 import {
-    Search,
-    Account,
+    AccountV2025 as Account,
     AccountsApiListAccountsRequest,
-    SearchApiSearchPostRequest,
-    SourcesV2025ApiImportAccountsRequest,
-    TaskManagementV2025ApiGetTaskStatusRequest,
+    AttributeDefinitionTypeV2025,
     Source,
     SchemaV2025,
     SourcesV2025ApiGetSourceSchemasRequest,
-    SourcesV2025ApiPutSourceSchemaRequest,
-    SourcesV2025ApiGetCorrelationConfigRequest,
-    SourcesV2025ApiPutCorrelationConfigRequest,
-    IdentityProfilesV2025ApiListIdentityProfilesRequest,
     OwnerDto,
-    SourcesV2025ApiListSourcesRequest,
-    JsonPatchOperationV2025OpV2025,
-    CorrelationConfigV2025,
-    AttributeDefinitionV2025,
-    AttributeDefinitionTypeV2025,
 } from 'sailpoint-api-client'
 import { ConnectorError, ConnectorErrorType } from '@sailpoint/connector-sdk'
-import { BaseConfig, FusionConfig, SourceConfig, SourceType } from '../../model/config'
+import { ConnectorAttributes, FusionConfig, SourceConfig } from '../../model/config'
 import { ClientService, QueuePriority } from '../clientService'
 import { LogService } from '../logService'
 import { assert } from '../../utils/assert'
 import { wrapConnectorError } from '../../utils/error'
-import { getDateFromISOString } from '../../utils/date'
-import { coerceBoolean, readPathString, trimStr } from '../../utils/safeRead'
-import { buildSourceConfigPatch } from './helpers'
-import {
-    buildIdentityAttributeCreateErrorMessage,
-    buildIdentityProfileUpsertErrorMessage,
-    IDENTITY_PROFILE_PENDING_OPERATIONS_HINT,
-} from './sourceReverseCorrelationErrors'
+import { trimStr } from '../../utils/safeRead'
+import { buildSourceConfigPatch, buildSourceConfigRemove } from './helpers'
 import { SourceInfo } from './types'
-import {
-    CompiledAccountJmespathFilter,
-    compileAccountPageJmespathFilter,
-    buildIscAccountsQueryFilter,
-} from './accountFilters'
+import { buildIscAccountsQueryFilter } from './accountFilters'
+import { FusionRun } from '../../model/fusionRun'
+import { CompressedBlockMap } from '../../model/compressedBlockMap'
 import { getManagedAccountKeyFromAccount } from '../../model/managedAccountKey'
-
-type ReverseCorrelationArtifact =
-    'fusion_schema_attribute' | 'identity_attribute' | 'identity_profile_mapping' | 'managed_source_correlation'
-
-interface ReverseCorrelationSetupStatus {
-    isConsistent: boolean
-    missingArtifacts: ReverseCorrelationArtifact[]
-}
-
-/** Authoritative sources need fusion schema + identity profile mapping for reverse correlation; record/orphan only identity attribute + managed-source correlation. */
-function requiresFullReverseCorrelationArtifacts(sourceConfig: SourceConfig): boolean {
-    return (sourceConfig.sourceType ?? SourceType.Authoritative) === SourceType.Authoritative
-}
+import { forEachChunked } from '../../utils/yieldToEventLoop'
+import {
+    fetchAllSources as fetchAllSourcesImpl,
+    type FetchAllSourcesOptions,
+    validateAccountJmespathFilters as validateAccountJmespathFiltersImpl,
+    type SourceDiscoveryDeps,
+} from './sourceDiscovery'
+import {
+    fetchManagedAccounts as fetchManagedAccountsImpl,
+    filterManagedMachineAccounts,
+    isMachineManagedAccount,
+    matchesManagedJmespathFilter,
+    type ManagedAccountFetcherDeps,
+} from './managedAccountFetcher'
+import { pruneManagedAccountAttributes } from './referencedAttributeSet'
+import {
+    aggregateDelayedSources as aggregateDelayedSourcesImpl,
+    aggregateManagedSource as aggregateManagedSourceImpl,
+    aggregateManagedSources as aggregateManagedSourcesImpl,
+    getLatestAggregationDate as getLatestAggregationDateImpl,
+    type SourceAggregationTaskDeps,
+    type SourceAggregatorDeps,
+} from './sourceAggregator'
+import {
+    clearReverseCorrelationReadinessCache as clearReverseCorrelationReadinessCacheImpl,
+    ensureFusionSchemaAttribute as ensureFusionSchemaAttributeImpl,
+    ensureIdentityAttribute as ensureIdentityAttributeImpl,
+    ensureIdentityProfileMapping as ensureIdentityProfileMappingImpl,
+    ensureManagedSourceCorrelation as ensureManagedSourceCorrelationImpl,
+    getReverseCorrelationSetupStatus as getReverseCorrelationSetupStatusImpl,
+    runAssertReverseCorrelationReady,
+    runEnsureReverseCorrelationSetup,
+    requiresFullReverseCorrelationArtifacts,
+    setupReverseCorrelationSources as setupReverseCorrelationSourcesImpl,
+    validateNoAttributeOverlap as validateNoAttributeOverlapImpl,
+    waitForIdentityProfileMapping as waitForIdentityProfileMappingImpl,
+    type ReverseCorrelationDeps,
+    type ReverseCorrelationSetupStatus,
+} from './reverseCorrelationArtifacts'
 
 // ============================================================================
 // SourceService Class
@@ -63,57 +69,90 @@ function requiresFullReverseCorrelationArtifacts(sourceConfig: SourceConfig): bo
  * Handles all source-related operations including finding the fusion source,
  * managing managed sources, and coordinating aggregations.
  */
+function isUnknownMachineAccountId(error: unknown): boolean {
+    if (!error || typeof error !== 'object') return false
+    const withStatus = error as { status?: number; response?: { status?: number } }
+    return (withStatus.response?.status ?? withStatus.status) === 404
+}
+
+/**
+ * Account schema for an Internal Record source, taken from the saved Internal Record schema.
+ * Returns undefined when the source is an Identity Security Cloud source.
+ */
+function accountSchemasFromInternalRecord(source: SourceInfo): SchemaV2025[] | undefined {
+    if (!source.internalProvenance) return undefined
+    const entry = source.internalRecord
+    assert(entry, `Internal Record source "${source.name}" has no saved schema`)
+    return [
+        {
+            id: source.id,
+            name: 'account',
+            nativeObjectType: 'account',
+            identityAttribute: entry.accountIdField,
+            displayAttribute: entry.accountNameField,
+            attributes: entry.schema.map((field) => ({
+                name: field.name,
+                type: AttributeDefinitionTypeV2025.String,
+                isMulti: field.multiValued,
+                isEntitlement: false,
+                isGroup: false,
+            })),
+        },
+    ]
+}
+
 export class SourceService {
     // Unified source storage - both managed and fusion sources
     private sourcesById: Map<string, SourceInfo> = new Map()
-    private sourcesByName: Map<string, SourceInfo> = new Map()
     private aggregationDateCache: Map<string, Promise<Date>> = new Map()
-    private _allSources?: SourceInfo[]
-    private _fusionSourceId?: string
-    private _fusionSourceOwner?: OwnerDto
-    private _fusionSourceManagementWorkgroupId?: string
-    private _fusionSourceWorkgroupMemberIds?: string[]
+    private allSourcesValue?: SourceInfo[]
+    public internalRecordsDir?: string
+    private fusionSourceIdValue?: string
+    private fusionSourceOwnerValue?: OwnerDto
+    private fusionSourceManagementWorkgroupId?: string
+    private workgroupMemberIdsByWorkgroupId = new Map<string, string[]>()
+    private processLockAcquired = false
     private sourceSchemasCache: Map<string, SchemaV2025[]> = new Map()
 
     /** Per-run cache: managed source names that passed reverse-correlation setup/assert this session. */
     private reverseCorrelationReadinessBySourceName = new Set<string>()
 
-    // Account caching and work queue
-    // managedAccountsById serves dual purpose:
-    // 1. Cache: Provides fast lookup of managed accounts by ID
-    // 2. Work Queue: Gets depleted as accounts are processed (deleted) in order:
-    //    fetchFormData → processFusionAccounts → processIdentities → processManagedAccounts
-    public managedAccountsById: Map<string, Account> = new Map()
-    // Snapshot of managed accounts loaded for this run (never depleted by work-queue processing)
-    public managedAccountsAllById: Map<string, Account> = new Map()
-    // Secondary index: identityId → Set of account IDs for O(1) identity-based lookups
-    // in addManagedAccountLayer. Kept in sync with managedAccountsById.
-    public managedAccountsByIdentityId: Map<string, Set<string>> = new Map()
+    /**
+     * Referenced attribute set for managed source account attribute pruning at Bulk ingest.
+     * Initialized once per run by pipelines that load the Fusion account schema
+     * (account-list and Fusion report). Single-account operations never initialize it,
+     * so their single-account fetches keep unpruned bodies (pre-change behavior).
+     */
+    private referencedAttributeSetValue?: ReadonlySet<string>
+
+    /** Fusion accounts keyed by nativeIdentity, backed by {@link CompressedBlockMap} during bulk fetch. */
     public fusionAccountsByNativeIdentity?: Map<string, Account>
 
     /**
+     * Install the referenced attribute set used to prune managed source account
+     * attributes at ingest. See {@link referencedAttributeSet}.
+     */
+    public setReferencedAttributeSet(referencedAttributeSet: ReadonlySet<string>): void {
+        this.referencedAttributeSetValue = referencedAttributeSet
+    }
+
+    /**
+     * Get the active referenced attribute set if configured for this run.
+     */
+    public get referencedAttributeSet(): ReadonlySet<string> | undefined {
+        return this.referencedAttributeSetValue
+    }
+
+    /**
      * Clear managed accounts cache to free memory after processing.
-     *
-     * Memory Optimization:
-     * Called at the end of accountList operation after all accounts have been
-     * sent to the platform. This releases potentially thousands of account objects
-     * from memory. The work queue pattern means most accounts have already been
-     * deleted during processing, but this ensures any remaining references are cleared.
      */
     public clearManagedAccounts(): void {
-        this.managedAccountsById.clear()
-        this.managedAccountsAllById.clear()
-        this.managedAccountsByIdentityId.clear()
+        this.run.clearManagedAccountState()
         this.log.debug('Managed accounts cache cleared from memory')
     }
 
     /**
      * Clear fusion accounts cache to free memory after processing.
-     *
-     * Memory Optimization:
-     * Called at the end of accountList operation after all accounts have been
-     * sent to the platform. Fusion accounts are loaded once and referenced throughout
-     * processing, so clearing this cache at the end frees significant memory.
      */
     public clearFusionAccounts(): void {
         if (this.fusionAccountsByNativeIdentity) {
@@ -122,31 +161,48 @@ export class SourceService {
         this.log.debug('Fusion accounts cache cleared from memory')
     }
 
+    /**
+     * Streaming iterator over the raw fusion account cache. Returns the map's
+     * values iterator directly so callers can consume entries in batches without
+     * first materializing a full `Account[]`.
+     */
+    public fusionAccountValues(): IterableIterator<Account> {
+        assert(this.fusionAccountsByNativeIdentity, 'Fusion accounts have not been loaded')
+        return this.fusionAccountsByNativeIdentity.values()
+    }
+
+    /**
+     * Delete a single raw fusion account from the fetch cache by native identity.
+     * Used during Refresh to deplete the cache incrementally as each hydrated
+     * FusionAccount is registered, preventing raw and hydrated representations from
+     * coexisting in memory.
+     */
+    public deleteFusionAccount(nativeIdentity: string): void {
+        this.fusionAccountsByNativeIdentity?.delete(nativeIdentity)
+    }
+
     // Config settings
     private readonly config: FusionConfig
     private readonly sources: SourceConfig[]
     private readonly spConnectorInstanceId: string
     private readonly concurrencyCheckEnabled: boolean
-    private readonly accountJmespathFiltersBySourceName: Map<string, CompiledAccountJmespathFilter> = new Map()
+    private readonly accountJmespathFiltersBySourceName = new Map<
+        string,
+        import('./accountFilters').CompiledAccountJmespathFilter
+    >()
 
     // Sources configured for batch mode (`accountLimit` defined)
     private readonly batchLimitedSourceNames: Set<string>
     // Batch mode cumulative count per source (persisted across runs)
     private batchCumulativeCount: Record<string, number>
+    // Batch mode watermark timestamp per source (persisted across runs)
+    private batchWatermarkTimestamp: Record<string, string>
 
-    // ------------------------------------------------------------------------
-    // Constructor
-    // ------------------------------------------------------------------------
-
-    /**
-     * @param config - Fusion configuration containing source definitions and aggregation settings
-     * @param log - Logger instance
-     * @param client - API client for ISC source and account operations
-     */
     constructor(
         config: FusionConfig,
         private log: LogService,
-        private client: ClientService
+        private client: ClientService,
+        public run: FusionRun
     ) {
         this.config = config
         this.sources = config.sources
@@ -158,7 +214,6 @@ export class SourceService {
                 .map((source) => source.name)
         )
 
-        // Read persisted batch cumulative count (may be undefined, false, or an object)
         const raw = config.batchCumulativeCount
         const persistedCount =
             raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, number>) : {}
@@ -167,270 +222,152 @@ export class SourceService {
                 ([sourceName, count]) => this.batchLimitedSourceNames.has(sourceName) && typeof count === 'number'
             )
         )
+
+        const rawWatermark = config.batchWatermarkTimestamp
+        const persistedWatermark =
+            rawWatermark && typeof rawWatermark === 'object' && !Array.isArray(rawWatermark)
+                ? (rawWatermark as Record<string, string>)
+                : {}
+        this.batchWatermarkTimestamp = Object.fromEntries(
+            Object.entries(persistedWatermark).filter(
+                ([sourceName, ts]) => this.batchLimitedSourceNames.has(sourceName) && typeof ts === 'string'
+            )
+        )
     }
 
     // ------------------------------------------------------------------------
     // Public Properties/Getters
     // ------------------------------------------------------------------------
 
-    /**
-     * Get fusion source ID
-     */
     public get fusionSourceId(): string {
-        assert(this._fusionSourceId, 'Fusion source not found')
-        return this._fusionSourceId
+        assert(this.fusionSourceIdValue, 'Fusion source not found')
+        return this.fusionSourceIdValue
     }
 
-    /**
-     * Get all managed sources
-     */
     public get managedSources(): SourceInfo[] {
-        assert(this._allSources, 'Sources have not been loaded')
-        if (!this._fusionSourceId) {
-            return this._allSources
+        assert(this.allSourcesValue, 'Sources have not been loaded')
+        if (!this.fusionSourceIdValue) {
+            return this.allSourcesValue
         }
-        return this._allSources.filter((s) => s.id !== this.fusionSourceId)
+        return this.allSourcesValue.filter((s) => s.id !== this.fusionSourceId)
     }
 
-    /**
-     * Get all sources (managed + fusion)
-     */
     public get allSources(): SourceInfo[] {
-        assert(this._allSources, 'Sources have not been loaded')
-        return this._allSources
+        assert(this.allSourcesValue, 'Sources have not been loaded')
+        return this.allSourcesValue
     }
 
-    /**
-     * Get all managed accounts as an array.
-     *
-     * Work Queue Pattern:
-     * This getter returns the current state of the work queue. As processing phases
-     * complete (fetchFormData → processFusionAccounts → processIdentities), accounts
-     * are deleted from managedAccountsById. By the time processManagedAccounts calls
-     * this getter, it returns ONLY the uncorrelated accounts that remain in the queue.
-     *
-     * This is intentional and critical for correct operation:
-     * - No snapshot or copy is made
-     * - Returns live view of the depleted queue
-     * - Ensures no duplicate processing
-     *
-     * Note: Creates a new array on each access. Use managedAccountCount for size checks.
-     *
-     * @returns Array of accounts currently in the work queue
-     */
     public get managedAccounts(): Account[] {
-        assert(this.managedAccountsById, 'Managed accounts have not been loaded')
-        return Array.from(this.managedAccountsById.values())
+        assert(this.run.managedAccountsById, 'Managed accounts have not been loaded')
+        return Array.from(this.run.managedAccountsById.values())
     }
 
-    /**
-     * Get the number of managed accounts in the work queue without creating an array.
-     */
     public get managedAccountCount(): number {
-        return this.managedAccountsById.size
+        return this.run.managedAccountsById.size
     }
 
-    /**
-     * Get all fusion accounts as an array.
-     * Note: Creates a new array on each access. Use fusionAccountCount for size checks.
-     */
     public get fusionAccounts(): Account[] {
         assert(this.fusionAccountsByNativeIdentity, 'Fusion accounts have not been loaded')
         return Array.from(this.fusionAccountsByNativeIdentity.values())
     }
 
-    /**
-     * Get the number of fusion accounts without creating an array.
-     */
     public get fusionAccountCount(): number {
         return this.fusionAccountsByNativeIdentity?.size ?? 0
     }
 
-    /**
-     * Whether a Fusion source has been discovered for this run.
-     */
     public get hasFusionSource(): boolean {
-        return !!this._fusionSourceId
+        return !!this.fusionSourceIdValue
+    }
+
+    public get isCascadeAggregationEnabled(): boolean {
+        return this.config.cascadeAggregationEnabled ?? false
     }
 
     // ------------------------------------------------------------------------
     // Public Source Fetch Methods
     // ------------------------------------------------------------------------
 
-    /**
-     * Fetch all sources (managed and fusion) and cache them
-     */
-    public async fetchAllSources(requireFusionSource = true): Promise<void> {
-        this.log.debug('Fetching all sources')
-        const { sourcesApi } = this.client
-
-        const listSources = async (requestParameters?: SourcesV2025ApiListSourcesRequest) => {
-            return await sourcesApi.listSources(requestParameters)
-        }
-        const apiSources = await wrapConnectorError(
-            () =>
-                this.client.paginate(listSources, {}, QueuePriority.HIGH, 'SourceService>fetchAllSources listSources'),
-            'Failed to fetch sources from ISC. Please verify your connector configuration and API credentials'
-        )
-        assert(
-            apiSources.length > 0,
-            'No sources found in ISC. Please verify that the configured sources exist and the connector has access to them.'
-        )
-
-        // Build a Map for O(1) lookups instead of O(n) find() operations
-        const apiSourcesByName = new Map(apiSources.map((s) => [s.name!, s]))
-
-        // Build unified source info from SourceConfig + API IDs
-        const resolvedSources: SourceInfo[] = []
-
-        // Add managed sources (from config.sources)
-        for (const sourceConfig of this.sources) {
-            const apiSource = apiSourcesByName.get(sourceConfig.name)
-            assert(
-                apiSource,
-                `Unable to find managed source "${sourceConfig.name}" in ISC. Please verify the source name is correct in the connector configuration.`
-            )
-            resolvedSources.push({
-                id: apiSource.id!,
-                name: apiSource.name!,
-                isManaged: true,
-                sourceType: sourceConfig.sourceType ?? SourceType.Authoritative,
-                config: sourceConfig,
-            })
-        }
-
-        // Find and add fusion source
-        const fusionSource = apiSources.find(
-            (x) => (x.connectorAttributes as BaseConfig).spConnectorInstanceId === this.spConnectorInstanceId
-        )
-        if (fusionSource) {
-            assert(
-                fusionSource.owner,
-                'Fusion source owner not found. The fusion source must have an owner configured in ISC.'
-            )
-            this._fusionSourceId = fusionSource.id!
-            this._fusionSourceOwner = {
-                id: fusionSource.owner.id!,
-                type: 'IDENTITY',
-            }
-            this._fusionSourceManagementWorkgroupId = readPathString(fusionSource, ['managementWorkgroup', 'id'])
-            this._fusionSourceWorkgroupMemberIds = undefined
-
-            resolvedSources.push({
-                id: fusionSource.id!,
-                name: fusionSource.name!,
-                isManaged: false,
-                sourceType: SourceType.Authoritative,
-                config: undefined,
-                owner: this._fusionSourceOwner,
-            })
-        } else if (requireFusionSource) {
-            assert(
-                fusionSource,
-                'Fusion source not found. The connector instance could not locate its own source in ISC. Verify the connector is properly deployed.'
-            )
-        } else {
-            this._fusionSourceId = undefined
-            this._fusionSourceOwner = undefined
-            this._fusionSourceManagementWorkgroupId = undefined
-            this._fusionSourceWorkgroupMemberIds = undefined
-            this.log.warn(
-                'Fusion source not found for this run. Continuing with managed sources only (custom report mode).'
-            )
-        }
-
-        this._allSources = resolvedSources
-        this.sourcesById = new Map(resolvedSources.map((x) => [x.id, x]))
-        this.sourcesByName = new Map(resolvedSources.map((x) => [x.name, x]))
-
-        const managedCount = resolvedSources.filter((s) => s.isManaged).length
-        if (fusionSource) {
-            this.log.debug(`Found ${managedCount} managed source(s) and fusion source: ${fusionSource.name}`)
-        } else {
-            this.log.debug(`Found ${managedCount} managed source(s); no fusion source resolved`)
-        }
+    public async fetchAllSources(requireFusionSource = true, options?: FetchAllSourcesOptions): Promise<void> {
+        const deps = this.discoveryDeps
+        await fetchAllSourcesImpl(deps, requireFusionSource, options)
+        const { state } = deps
+        this.allSourcesValue = state.allSources
+        this.fusionSourceIdValue = state.fusionSourceId
+        this.fusionSourceOwnerValue = state.fusionSourceOwner
+        this.fusionSourceManagementWorkgroupId = state.fusionSourceManagementWorkgroupId
+        this.sourcesById = state.sourcesById
     }
 
     // ------------------------------------------------------------------------
     // Public Source Lookup Methods
     // ------------------------------------------------------------------------
 
-    /**
-     * Get fusion source info
-     */
     public getFusionSource(): SourceInfo | undefined {
         return Array.from(this.sourcesById.values()).find((s) => !s.isManaged)
     }
 
-    /**
-     * Get fusion source owner
-     */
     public get fusionSourceOwner(): OwnerDto {
-        assert(this._fusionSourceOwner, 'Fusion source owner not found')
-        return this._fusionSourceOwner
+        assert(this.fusionSourceOwnerValue, 'Fusion source owner not found')
+        return this.fusionSourceOwnerValue
     }
 
-    /**
-     * Returns the deduplicated list of identity IDs that act as global owners for this fusion
-     * source: the direct source owner plus all members of the assigned management workgroup
-     * (if one is configured). Result is cached after the first API call.
-     */
+    public isEmailWorkflowConfigured(): boolean {
+        return Boolean(this.config.workflowName)
+    }
+
     public async fetchGlobalOwnerIdentityIds(): Promise<string[]> {
         const ownerIdSet = new Set<string>()
 
-        let ownerId: string | undefined
-        // Only swallow the specific "owner not found" error; rethrow unexpected errors
-        // so callers can distinguish between a missing owner (expected empty result) and
-        // other failures (propagate upward).
+        let owner: OwnerDto
         try {
-            ownerId = this.fusionSourceOwner.id
+            owner = this.fusionSourceOwner
         } catch (error) {
             if (error instanceof Error && error.message.includes('Fusion source owner not found')) {
                 return []
             }
             throw error
         }
-        if (ownerId) ownerIdSet.add(ownerId)
 
-        const workgroupId = this._fusionSourceManagementWorkgroupId
-        if (workgroupId) {
-            if (this._fusionSourceWorkgroupMemberIds === undefined) {
-                const { governanceGroupsApi } = this.client
-                const fetchMembers = async () => {
-                    const response = await governanceGroupsApi.listWorkgroupMembers({ workgroupId, limit: 250 })
-                    return response.data
-                }
-                const members = await this.client.execute(
-                    fetchMembers,
-                    QueuePriority.HIGH,
-                    'SourceService>fetchGlobalOwnerIdentityIds'
-                )
-                this._fusionSourceWorkgroupMemberIds = (members ?? []).filter((m) => m.id).map((m) => m.id!)
+        if (owner.id) {
+            if (String(owner.type).toUpperCase() === 'GOVERNANCE_GROUP') {
+                const memberIds = await this.listWorkgroupMemberIdentityIds(owner.id)
+                for (const id of memberIds) ownerIdSet.add(id)
+            } else {
+                ownerIdSet.add(owner.id)
             }
-            for (const id of this._fusionSourceWorkgroupMemberIds) ownerIdSet.add(id)
+        }
+
+        const workgroupId = this.fusionSourceManagementWorkgroupId
+        if (workgroupId) {
+            const memberIds = await this.listWorkgroupMemberIdentityIds(workgroupId)
+            for (const id of memberIds) ownerIdSet.add(id)
         }
 
         return Array.from(ownerIdSet)
     }
 
-    /**
-     * Get source info by ID
-     */
+    private async listWorkgroupMemberIdentityIds(workgroupId: string): Promise<string[]> {
+        const cached = this.workgroupMemberIdsByWorkgroupId.get(workgroupId)
+        if (cached) return cached
+
+        const members = await this.client.call<any[]>(
+            (api: any) =>
+                api.governanceGroups.listWorkgroupMembers({ workgroupId, limit: 250 }).then((r: any) => r.data),
+            { priority: QueuePriority.HIGH, context: 'SourceService>fetchGlobalOwnerIdentityIds' }
+        )
+        const memberIds = (members ?? []).filter((m: any) => m.id).map((m: any) => m.id!)
+        this.workgroupMemberIdsByWorkgroupId.set(workgroupId, memberIds)
+        return memberIds
+    }
+
     public getSourceById(id: string): SourceInfo | undefined {
         return this.sourcesById.get(id)
     }
 
-    /**
-     * Get source info by exact name.
-     */
     public getSourceByName(name: string): SourceInfo | undefined {
-        return this.sourcesByName.get(name)
+        return this.run.sourcesByName.get(name)
     }
 
-    /**
-     * Get source info by optional name.
-     * Missing or blank source names are treated as unresolved.
-     */
     public getSourceByNameSafe(name?: string | null): SourceInfo | undefined {
         if (!name?.trim()) return undefined
         return this.getSourceByName(name)
@@ -440,35 +377,27 @@ export class SourceService {
     // Public Source Configuration Methods
     // ------------------------------------------------------------------------
 
-    /**
-     * Get source configuration by source name (only for managed sources)
-     */
     public getSourceConfig(sourceName: string): SourceConfig | undefined {
-        const sourceInfo = this.sourcesByName.get(sourceName)
+        const sourceInfo = this.run.sourcesByName.get(sourceName)
         return sourceInfo?.config ?? this.sources.find((sc) => sc.name === sourceName)
     }
 
-    /**
-     * Get account filter for a source
-     */
     public getAccountFilter(sourceName: string): string | undefined {
         return this.getSourceConfig(sourceName)?.accountFilter
     }
 
-    /**
-     * Compile/validate configured Accounts JMESPath filters for managed sources.
-     * Throws ConnectorError when any expression is invalid.
-     */
-    public validateAccountJmespathFilters(): void {
-        for (const source of this.managedSources) {
-            this.getCompiledAccountJmespathFilter(source)
-        }
+    public get delayedAggregationSources(): SourceConfig[] {
+        return this.sources.filter((sc) => sc.aggregationMode === 'delayed')
     }
 
-    /**
-     * Disable an ISC account by its ID and wait for completion.
-     * Uses low queue priority to avoid starving higher-priority work.
-     */
+    public get reverseCorrelationSources(): SourceConfig[] {
+        return this.sources.filter((sc) => sc.correlationMode === 'reverse')
+    }
+
+    public validateAccountJmespathFilters(): void {
+        validateAccountJmespathFiltersImpl(this.discoveryDeps)
+    }
+
     public async fireDisableAccount(accountId: string): Promise<void> {
         const accessToken = await this.resolveApiAccessToken()
         const tenantBaseUrl = this.config.baseurl.replace(/\/+$/, '')
@@ -476,8 +405,8 @@ export class SourceService {
         const url = `${apiBaseUrl}/accounts/${encodeURIComponent(accountId)}/disable`
 
         this.log.info(`Disabling account ${accountId} with low priority`)
-        await this.client.execute(
-            async () => {
+        await this.client.call(
+            async (_api: any) => {
                 const response = await fetch(url, {
                     method: 'POST',
                     headers: {
@@ -494,13 +423,12 @@ export class SourceService {
                     throw new Error(`HTTP ${response.status} ${response.statusText} - ${safeBodyPreview}`)
                 }
             },
-            QueuePriority.LOW,
-            'SourceService>fireDisableAccount'
+            { priority: QueuePriority.LOW, context: 'SourceService>fireDisableAccount' }
         )
     }
 
     private async resolveApiAccessToken(): Promise<string> {
-        const accessTokenResolver = this.client.config.accessToken
+        const accessTokenResolver = this.client.accessToken
         assert(accessTokenResolver, 'Client access token resolver is not configured')
 
         if (typeof accessTokenResolver === 'string') {
@@ -522,18 +450,15 @@ export class SourceService {
     // Public Account Fetch Methods (Bulk)
     // ------------------------------------------------------------------------
 
-    /**
-     * Fetch all accounts for a given source ID, applying SourceConfig.accountFilter if present (for managed sources).
-     */
     public async fetchAccountsBySourceId(sourceId: string, limit?: number): Promise<Account[]> {
-        const { accountsApi } = this.client
         const sourceInfo = this.sourcesById.get(sourceId)
         assert(sourceInfo, `Source not found for id: ${sourceId}`)
 
         const filters = buildIscAccountsQueryFilter(sourceInfo)
-        // Use a stable unique sorter to avoid offset boundary drift when many records
-        // share the same created timestamp.
-        const sorters = 'id'
+        const sorters =
+            sourceInfo.config?.accountLimit != null && Number.isFinite(sourceInfo.config.accountLimit)
+                ? 'created,id'
+                : 'id'
 
         const requestParameters: AccountsApiListAccountsRequest = {
             filters,
@@ -541,15 +466,16 @@ export class SourceService {
             sorters,
         }
 
-        const listAccounts = async (params: AccountsApiListAccountsRequest) => {
-            return await accountsApi.listAccounts(params)
-        }
         const ctx = `SourceService>fetchAccountsBySourceId ${sourceInfo.name}`
-        const accounts = await this.client.paginate(listAccounts, requestParameters, QueuePriority.HIGH, ctx)
+        const accounts = await this.client.call<any>((api: any, params: any) => api.accounts.listAccounts(params), {
+            paginate: { mode: 'sequential', baseParams: requestParameters as any },
+            priority: QueuePriority.HIGH,
+            context: ctx,
+        })
         if (!sourceInfo.isManaged) {
             return accounts
         }
-        const { filteredAccounts, discardedMachineCount } = this.filterManagedMachineAccounts(accounts)
+        const { filteredAccounts, discardedMachineCount } = filterManagedMachineAccounts(accounts)
         if (discardedMachineCount > 0) {
             this.log.warn(
                 `Source ${sourceInfo.name}: discarded ${discardedMachineCount} managed machine account(s) where isMachine=true`
@@ -558,152 +484,87 @@ export class SourceService {
         return filteredAccounts
     }
 
-    /**
-     * Fetch accounts as an async generator using parallel pagination.
-     * @param limit - When provided, only the pages needed to reach this count are requested.
-     */
     public async *fetchAccountsBySourceIdGenerator(
         sourceId: string,
         abortSignal?: AbortSignal,
-        limit?: number
+        limit?: number,
+        onPageProgress?: (loaded: number, total?: number) => void
     ): AsyncGenerator<Account[], void, unknown> {
-        const { accountsApi } = this.client
         const sourceInfo = this.sourcesById.get(sourceId)
         assert(sourceInfo, `Source not found for id: ${sourceId}`)
 
         const filters = buildIscAccountsQueryFilter(sourceInfo)
-        // Use a stable unique sorter to avoid offset boundary drift when many records
-        // share the same created timestamp.
-        const sorters = 'id'
+        const sorters =
+            sourceInfo.config?.accountLimit != null && Number.isFinite(sourceInfo.config.accountLimit)
+                ? 'created,id'
+                : 'id'
 
         const requestParameters: AccountsApiListAccountsRequest = {
             filters,
             sorters,
         }
 
-        const listAccounts = async (params: AccountsApiListAccountsRequest) => {
-            return await accountsApi.listAccounts(params)
-        }
         const ctx = `SourceService>fetchAccountsBySourceIdGenerator ${sourceInfo.name}`
-        yield* this.client.paginateParallel(
-            listAccounts,
-            requestParameters,
-            QueuePriority.HIGH,
-            ctx,
+        yield* this.client.call<any>((api: any, params: any) => api.accounts.listAccounts(params), {
+            paginate: { mode: 'parallel', baseParams: requestParameters as any, limit },
+            priority: QueuePriority.HIGH,
+            context: ctx,
             abortSignal,
-            limit
-        )
+            onPageProgress,
+        })
     }
 
     /**
-     * Fetch and cache fusion accounts.
-     * Uses parallel pagination (paginateParallel) for faster loading on large tenants.
+     * Fetches Fusion accounts and bulk-ingests each page without blocking operation timers.
      */
-    public async fetchFusionAccounts(): Promise<void> {
+    public async fetchFusionAccounts(abortSignal?: AbortSignal): Promise<void> {
         this.log.debug('Fetching fusion accounts')
         await wrapConnectorError(async () => {
-            const accounts: Account[] = []
-            for await (const batch of this.fetchAccountsBySourceIdGenerator(this.fusionSourceId)) {
-                accounts.push(...batch)
+            this.fusionAccountsByNativeIdentity = new CompressedBlockMap<Account>()
+            let ingested = 0
+            let knownTotal: number | undefined
+            let ingestDetailLogged = false
+
+            for await (const batch of this.fetchAccountsBySourceIdGenerator(
+                this.fusionSourceId,
+                abortSignal,
+                undefined,
+                (_loaded, total) => {
+                    knownTotal = total
+                }
+            )) {
+                if (!ingestDetailLogged && knownTotal && knownTotal > 0) {
+                    this.log.detail({ action: 'ingesting fusion-accounts', count: knownTotal })
+                    ingestDetailLogged = true
+                }
+
+                const pageStart = ingested
+                await forEachChunked(
+                    batch,
+                    (account) => {
+                        this.fusionAccountsByNativeIdentity!.set(account.nativeIdentity!, account)
+                    },
+                    {
+                        onProgress: (pageDone) => {
+                            const done = pageStart + pageDone
+                            this.log.setFetchPopulationProgress('fusion-accounts', done, knownTotal ?? done)
+                        },
+                    }
+                )
+                ingested += batch.length
             }
-            this.fusionAccountsByNativeIdentity = new Map(accounts.map((account) => [account.nativeIdentity!, account]))
             this.log.debug(`Fetched ${this.fusionAccountsByNativeIdentity.size} fusion account(s)`)
         }, 'Failed to fetch fusion accounts from the fusion source')
     }
 
-    /**
-     * Fetch and cache managed accounts from all managed sources.
-     *
-     * Batch Mode (cumulative):
-     * When a source has an `accountLimit`, the effective limit grows across runs
-     * so that previously fetched accounts are always included in subsequent runs.
-     * The effective limit is `batchCumulativeCount[sourceName] + accountLimit`.
-     * After fetching, the actual number of accounts retrieved is stored as the
-     * new cumulative count for that source.
-     */
     public async fetchManagedAccounts(abortSignal?: AbortSignal): Promise<void> {
-        this.log.debug(`Fetching managed accounts from ${this.managedSources.length} source(s)`)
-
-        // Compute effective limits per source
-        const sourcesWithLimits = this.managedSources.map((s) => {
-            const baseLimit = s.config?.accountLimit
-            let effectiveLimit: number | undefined
-            if (typeof baseLimit === 'number' && Number.isFinite(baseLimit)) {
-                const cumulativeCount = this.batchCumulativeCount[s.name] ?? 0
-                effectiveLimit = cumulativeCount + baseLimit
-                this.log.debug(`Source ${s.name}: effectiveLimit=${effectiveLimit}`)
-            }
-            return { source: s, effectiveLimit }
-        })
-
-        await wrapConnectorError(async () => {
-            await Promise.all(
-                sourcesWithLimits.map(async ({ source, effectiveLimit }) => {
-                    this.log.info(`Fetching accounts from source: ${source.name}`)
-                    let collectedCount = 0
-                    let discardedMachineCount = 0
-
-                    for await (const batch of this.fetchAccountsBySourceIdGenerator(
-                        source.id,
-                        abortSignal,
-                        effectiveLimit
-                    )) {
-                        const filteredBatch = this.applyManagedJmespathFilter(source, batch)
-                        for (const account of filteredBatch) {
-                            if (effectiveLimit !== undefined && collectedCount >= effectiveLimit) break
-                            if (this.isMachineManagedAccount(account)) {
-                                discardedMachineCount++
-                                continue
-                            }
-
-                            const accountKey = getManagedAccountKeyFromAccount(account)
-                            if (!accountKey) {
-                                continue
-                            }
-                            this.managedAccountsById.set(accountKey, account)
-                            this.managedAccountsAllById.set(accountKey, account)
-                            if (account.identityId) {
-                                let idSet = this.managedAccountsByIdentityId.get(account.identityId)
-                                if (!idSet) {
-                                    idSet = new Set()
-                                    this.managedAccountsByIdentityId.set(account.identityId, idSet)
-                                }
-                                idSet.add(accountKey)
-                            }
-                            collectedCount++
-                        }
-                        if (effectiveLimit !== undefined && collectedCount >= effectiveLimit) {
-                            this.log.info(
-                                `Source ${source.name}: reached effectiveLimit of ${effectiveLimit}, stopping`
-                            )
-                            break
-                        }
-                    }
-
-                    this.log.info(`Source ${source.name}: collected ${collectedCount} account(s)`)
-                    if (discardedMachineCount > 0) {
-                        this.log.warn(
-                            `Source ${source.name}: discarded ${discardedMachineCount} managed machine account(s) where isMachine=true`
-                        )
-                    }
-
-                    if (this.batchLimitedSourceNames.has(source.name)) {
-                        this.batchCumulativeCount[source.name] = collectedCount
-                        this.log.debug(`Source ${source.name}: updated cumulative count to ${collectedCount}`)
-                    }
-                })
-            )
-            this.log.debug(`Total managed accounts loaded: ${this.managedAccountsById.size}`)
-        }, 'Failed to fetch managed accounts')
+        return fetchManagedAccountsImpl(this.managedAccountFetcherDeps, abortSignal)
     }
 
     // ------------------------------------------------------------------------
     // Public Account Fetch Methods (Single)
     // ------------------------------------------------------------------------
 
-    /**
-     * Fetch and cache a single fusion account by nativeIdentity
-     */
     public async fetchFusionAccount(nativeIdentity: string, mustExist = true): Promise<void> {
         this.log.debug('Fetching fusion account')
         const fusionAccount = await this.fetchSourceAccountByNativeIdentity(this.fusionSourceId, nativeIdentity)
@@ -711,7 +572,7 @@ export class SourceService {
         if (!fusionAccount) {
             if (mustExist) {
                 throw new ConnectorError(
-                    `Fusion account not found for native identity "${nativeIdentity}". The account may have been deleted or the identity does not exist.`,
+                    `Fusion account not found for identity: ${nativeIdentity}`,
                     ConnectorErrorType.Generic
                 )
             }
@@ -719,17 +580,12 @@ export class SourceService {
         }
 
         if (!this.fusionAccountsByNativeIdentity) {
-            this.fusionAccountsByNativeIdentity = new Map()
+            this.fusionAccountsByNativeIdentity = new CompressedBlockMap<Account>()
         }
         this.fusionAccountsByNativeIdentity.set(fusionAccount.nativeIdentity!, fusionAccount)
         this.log.debug(`Fetched fusion account: ${fusionAccount.name}`)
     }
 
-    /**
-     * Fetch and cache a single managed account by source id and native identity.
-     * Uses one filtered `listAccounts` call (ISC accountFilter + sourceId + nativeIdentity), then
-     * Accounts JMESPath filter and machine-account guard — same rules as bulk fetch.
-     */
     public async fetchManagedAccount(sourceId: string, nativeIdentity: string): Promise<void> {
         const sourceInfo = this.sourcesById.get(sourceId)
         if (!sourceInfo?.isManaged) {
@@ -751,37 +607,23 @@ export class SourceService {
             )
             return
         }
-        this.managedAccountsById.set(accountKey, managedAccount)
-        this.managedAccountsAllById.set(accountKey, managedAccount)
-        if (managedAccount.identityId) {
-            let idSet = this.managedAccountsByIdentityId.get(managedAccount.identityId)
-            if (!idSet) {
-                idSet = new Set()
-                this.managedAccountsByIdentityId.set(managedAccount.identityId, idSet)
-            }
-            idSet.add(accountKey)
-        }
+        this.run.setManagedAccount(accountKey, managedAccount)
     }
 
-    /**
-     * ISC Accounts API expects the platform account id. Internal maps and fusion state use the
-     * composite key (sourceId::nativeIdentity); resolve the loaded Account to obtain `id`.
-     */
     public resolveIscAccountIdForManagedKey(managedKey: string): string | undefined {
         const key = trimStr(managedKey)
         if (key === undefined) return undefined
-        const account = this.managedAccountsAllById.get(key) ?? this.managedAccountsById.get(key)
-        return trimStr(account?.id)
+        const queueAccount = this.run.managedAccountsById.get(key)
+        if (queueAccount) {
+            return trimStr(queueAccount.id)
+        }
+        return trimStr(this.run.getManagedAccountInfo(key)?.id)
     }
 
-    /**
-     * Fetch a single account for a given source ID and nativeIdentity, applying SourceConfig.accountFilter if present (for managed sources).
-     */
     public async fetchSourceAccountByNativeIdentity(
         sourceId: string,
         nativeIdentity: string
     ): Promise<Account | undefined> {
-        const { accountsApi } = this.client
         const sourceInfo = this.sourcesById.get(sourceId)
         assert(sourceInfo, `Source not found for id: ${sourceId}`)
 
@@ -789,79 +631,142 @@ export class SourceService {
 
         const requestParameters: AccountsApiListAccountsRequest = {
             filters,
+            limit: 1,
         }
 
-        const listAccounts = async () => {
-            const response = await accountsApi.listAccounts(requestParameters)
-            return response.data ?? []
-        }
-
-        const accounts = await this.client.execute(
-            listAccounts,
-            QueuePriority.HIGH,
-            'SourceService>fetchSourceAccountByNativeIdentity'
+        const accounts = await this.client.call<any[]>(
+            (api: any) => api.accounts.listAccounts(requestParameters).then((r: any) => r.data ?? []),
+            { priority: QueuePriority.HIGH, context: 'SourceService>fetchSourceAccountByNativeIdentity' }
         )
         const candidate = accounts?.[0]
-        if (sourceInfo.isManaged && candidate && !this.matchesManagedJmespathFilter(sourceInfo, candidate)) {
+        if (
+            sourceInfo.isManaged &&
+            candidate &&
+            !matchesManagedJmespathFilter(sourceInfo, candidate, this.accountJmespathFiltersBySourceName)
+        ) {
             this.log.warn(
                 `Discarded managed account for native identity "${nativeIdentity}" on source "${sourceInfo.name}" due to Accounts JMESPath filter`
             )
             return undefined
         }
-        if (sourceInfo.isManaged && candidate && this.isMachineManagedAccount(candidate)) {
+        if (sourceInfo.isManaged && candidate && isMachineManagedAccount(candidate)) {
             this.log.warn(
                 `Discarded managed machine account for native identity "${nativeIdentity}" on source "${sourceInfo.name}" where isMachine=true`
             )
             return undefined
         }
+        if (sourceInfo.isManaged && candidate && this.referencedAttributeSet) {
+            pruneManagedAccountAttributes(candidate, this.referencedAttributeSet)
+        }
         return candidate
+    }
+
+    /**
+     * Sets `ownerIdentity` on a machine account to the selected identity.
+     * This updates `ownerIdentity` and does not correlate the account: it does not PATCH `/identityId`.
+     * Uses JSON Patch `add` so a missing/null `ownerIdentity` is created (ISC upsert semantics).
+     * The machine-account update operation does not define an experimental header, so none is sent.
+     * A failed write is logged and does not fail aggregation. No local owned flag is stored, so the next run retries.
+     */
+    public async setMachineAccountOwnerIdentity(
+        account: { id: string; iscAccountId?: string; sourceId?: string; nativeIdentity?: string },
+        identityId: string
+    ): Promise<void> {
+        const ownerIdentity = { type: 'IDENTITY' as const, id: identityId }
+        const fetchedId = this.resolveFetchedMachineAccountId(account)
+        if (fetchedId) {
+            try {
+                await this.patchMachineAccountOwnerIdentity(fetchedId, ownerIdentity)
+                return
+            } catch (error) {
+                if (!isUnknownMachineAccountId(error)) {
+                    this.logOwnerIdentityWriteFailure(account, error)
+                    return
+                }
+            }
+        }
+
+        try {
+            const resolvedId = await this.findMachineAccountIdByNativeIdentity(account)
+            if (!resolvedId || resolvedId === fetchedId) {
+                this.logOwnerIdentityWriteFailure(account, new Error(`Machine account id not found for "${account.id}"`))
+                return
+            }
+            await this.patchMachineAccountOwnerIdentity(resolvedId, ownerIdentity)
+        } catch (error) {
+            this.logOwnerIdentityWriteFailure(account, error)
+        }
+    }
+
+    private resolveFetchedMachineAccountId(account: {
+        id: string
+        iscAccountId?: string
+    }): string | undefined {
+        return trimStr(account.iscAccountId) ?? this.resolveIscAccountIdForManagedKey(account.id)
+    }
+
+    private async patchMachineAccountOwnerIdentity(
+        id: string,
+        ownerIdentity: { type: 'IDENTITY'; id: string }
+    ): Promise<void> {
+        const result = await this.client.call(
+            (api) =>
+                api.machineAccounts
+                    .updateMachineAccount({
+                        id,
+                        // `add` upserts when ownerIdentity is missing/null; `replace` yields 400.1 in that case.
+                        requestBody: [{ op: 'add', path: '/ownerIdentity', value: ownerIdentity }],
+                    })
+                    .then((response) => response.data),
+            {
+                priority: QueuePriority.LOW,
+                context: 'SourceService>setMachineAccountOwnerIdentity',
+                throwOnError: true,
+            }
+        )
+        if (result === undefined) {
+            throw new Error(`Machine account owner identity update returned no result for "${id}"`)
+        }
+    }
+
+    private async findMachineAccountIdByNativeIdentity(account: {
+        sourceId?: string
+        nativeIdentity?: string
+    }): Promise<string | undefined> {
+        const sourceId = trimStr(account.sourceId)
+        const nativeIdentity = trimStr(account.nativeIdentity)
+        if (!sourceId || !nativeIdentity) return undefined
+        const accounts = await this.client.call(
+            (api) =>
+                api.machineAccounts
+                    .listMachineAccounts({
+                        filters: `source.id eq "${sourceId}" and nativeIdentity eq "${nativeIdentity}"`,
+                        limit: 1,
+                    })
+                    .then((response) => response.data ?? []),
+            { priority: QueuePriority.LOW, context: 'SourceService>findMachineAccountIdByNativeIdentity' }
+        )
+        return trimStr(accounts?.[0]?.id)
+    }
+
+    private logOwnerIdentityWriteFailure(
+        account: { id: string; nativeIdentity?: string },
+        error: unknown
+    ): void {
+        const detail = error instanceof Error ? error.message : String(error)
+        this.log.error(
+            `Failed to set owner identity for machine account "${account.nativeIdentity ?? account.id}": ${detail}`
+        )
     }
 
     // ------------------------------------------------------------------------
     // Public Aggregation Methods
     // ------------------------------------------------------------------------
 
-    /**
-     * Aggregate managed sources configured with `aggregationMode: 'before'`.
-     * Sources with `'delayed'` or `'none'` modes are skipped here.
-     */
     public async aggregateManagedSources(): Promise<void> {
-        const managedSources = this.managedSources
-        this.log.debug(`Checking aggregation control for ${managedSources.length} managed source(s)`)
-
-        const aggregationChecks = await Promise.all(
-            managedSources.map(async (source) => {
-                const mode = source.config?.aggregationMode ?? 'none'
-
-                if (mode !== 'before') {
-                    this.log.debug(
-                        `Source ${source.name}: aggregationMode=${mode}, skipping pre-processing aggregation`
-                    )
-                    return { source, shouldAggregate: false }
-                }
-
-                const shouldAggregate = await this.shouldAggregateSource(source)
-                return { source, shouldAggregate }
-            })
-        )
-
-        const disableOptimization = (source: SourceInfo) => coerceBoolean(source.config?.optimizedAggregation) === false
-
-        await Promise.all(
-            aggregationChecks
-                .filter(({ shouldAggregate }) => shouldAggregate)
-                .map(async ({ source }) => {
-                    this.log.info(`Aggregating source before processing: ${source.name}`)
-                    await this.aggregateManagedSource(source.id, disableOptimization(source))
-                })
-        )
-        this.log.debug('Pre-processing source aggregation completed')
+        return aggregateManagedSourcesImpl(this.aggregatorDeps)
     }
 
-    /**
-     * Aggregate sources configured with `aggregationMode: 'delayed'`.
-     * Each source is scheduled via the provided callback and runs out-of-band.
-     */
     public async aggregateDelayedSources(
         scheduleAggregation: (args: {
             sourceId: string
@@ -869,110 +774,49 @@ export class SourceService {
             disableOptimization: boolean
         }) => Promise<void>
     ): Promise<void> {
-        assert(scheduleAggregation, 'Delayed aggregation scheduler is required')
-        const delayedSources = this.managedSources.filter((s) => s.config?.aggregationMode === 'delayed')
-
-        if (delayedSources.length === 0) {
-            return
-        }
-
-        this.log.info(`Scheduling delayed aggregation for ${delayedSources.length} source(s)`)
-
-        await Promise.all(
-            delayedSources.map(async (source) => {
-                const delayMinutes = source.config?.aggregationDelay ?? 5
-                const disableOpt = coerceBoolean(source.config?.optimizedAggregation) === false
-
-                this.log.info(
-                    `Source ${source.name}: scheduling delayed aggregation in ${delayMinutes} minute(s), disableOptimization=${disableOpt}`
-                )
-
-                try {
-                    await scheduleAggregation({
-                        sourceId: source.id,
-                        delayMinutes,
-                        disableOptimization: disableOpt,
-                    })
-                } catch (err) {
-                    this.log.error(
-                        `Failed to schedule delayed aggregation for source ${source.name}: ${
-                            err instanceof Error ? err.message : String(err)
-                        }`
-                    )
-                }
-            })
-        )
+        return aggregateDelayedSourcesImpl(this.aggregatorDeps, scheduleAggregation)
     }
 
-    /**
-     * Get latest aggregation date for a source (only for managed sources)
-     */
     public async getLatestAggregationDate(sourceId: string): Promise<Date> {
-        const cached = this.aggregationDateCache.get(sourceId)
-        if (cached) {
-            return cached
-        }
+        return getLatestAggregationDateImpl(this.aggregatorDeps, sourceId)
+    }
 
-        const fetchPromise = (async () => {
-            const source = this.sourcesById.get(sourceId)
-            assert(source, 'Source not found')
-            const sourceName = source.name
-
-            const { searchApi } = this.client
-            const search: Search = {
-                indices: ['events'],
-                query: {
-                    query: `operation:AGGREGATE AND status:PASSED AND objects:ACCOUNT AND target.name.exact:/${sourceName} \\[source.*\\]/`,
-                },
-                sort: ['-created'],
-            }
-
-            const requestParameters: SearchApiSearchPostRequest = { search, limit: 1 }
-            const searchPost = async () => {
-                const response = await searchApi.searchPost(requestParameters)
-                return response.data ?? []
-            }
-            const aggregations = await this.client.execute(
-                searchPost,
-                QueuePriority.HIGH,
-                'SourceService>getLatestAggregationDate'
-            )
-
-            return getDateFromISOString(aggregations?.[0]?.created)
-        })()
-
-        this.aggregationDateCache.set(sourceId, fetchPromise)
-
-        // Clear cache entry on failure to allow retry
-        fetchPromise.catch(() => this.aggregationDateCache.delete(sourceId))
-
-        return fetchPromise
+    public async aggregateManagedSource(
+        id: string,
+        disableOptimization?: boolean,
+        awaitTaskStatus: boolean = true
+    ): Promise<void> {
+        return aggregateManagedSourceImpl(this.aggregationTaskDeps, id, disableOptimization, awaitTaskStatus)
     }
 
     // ------------------------------------------------------------------------
     // Public Schema Methods
     // ------------------------------------------------------------------------
 
-    /**
-     * List schemas for a source
-     */
+    /** Identity Security Cloud sources live in `sourcesById`. Internal Record sources live only on `allSources`. */
+    private findLoadedSource(sourceId: string): SourceInfo | undefined {
+        return this.sourcesById.get(sourceId) ?? this.allSourcesValue?.find((source) => source.id === sourceId)
+    }
+
     public async listSourceSchemas(sourceId: string): Promise<SchemaV2025[]> {
-        if (this.sourceSchemasCache.has(sourceId)) {
-            return this.sourceSchemasCache.get(sourceId)!
+        const cachedSchemas = this.sourceSchemasCache.get(sourceId)
+        if (cachedSchemas) {
+            return cachedSchemas
         }
 
-        const { sourcesApi } = this.client
+        const loadedSource = this.findLoadedSource(sourceId)
+        const packagedSchemas = loadedSource ? accountSchemasFromInternalRecord(loadedSource) : undefined
+        if (packagedSchemas) {
+            this.sourceSchemasCache.set(sourceId, packagedSchemas)
+            return packagedSchemas
+        }
+
         const requestParameters: SourcesV2025ApiGetSourceSchemasRequest = {
             sourceId,
         }
-        const getSourceSchemas = async () => {
-            const response = await sourcesApi.getSourceSchemas(requestParameters)
-            return response.data ?? []
-        }
-        const schemas = await this.client.execute(
-            getSourceSchemas,
-            QueuePriority.HIGH,
-            'SourceService>listSourceSchemas'
+        const schemas = await this.client.call(
+            (api) => api.sources.getSourceSchemas(requestParameters).then((r) => r.data ?? []),
+            { priority: QueuePriority.HIGH, context: 'SourceService>listSourceSchemas' }
         )
         if (!schemas) {
             throw new ConnectorError(
@@ -989,10 +833,6 @@ export class SourceService {
     // Public Configuration Methods
     // ------------------------------------------------------------------------
 
-    /**
-     * Update source configuration
-     * @param context - Optional hint for error logs (e.g. "SourceService>saveBatchCumulativeCount")
-     */
     public async patchSourceConfig(
         sourceId: string,
         path: string,
@@ -1000,35 +840,17 @@ export class SourceService {
         context?: string
     ): Promise<Source | undefined> {
         const requestParameters = buildSourceConfigPatch(sourceId, path, value)
-        const { sourcesApi } = this.client
-        const updateSource = async () => {
-            const response = await sourcesApi.updateSource(requestParameters)
-            return response.data
-        }
         const ctx = context ?? 'SourceService>patchSourceConfig'
-        return await this.client.execute(updateSource, QueuePriority.HIGH, ctx)
+        return await this.client.call((api) => api.sources.updateSource(requestParameters).then((r) => r.data), {
+            priority: QueuePriority.HIGH,
+            context: ctx,
+        })
     }
 
     // ------------------------------------------------------------------------
     // Public Process Lock Methods
     // ------------------------------------------------------------------------
 
-    /**
-     * Set the processing lock on the fusion source to prevent concurrent aggregations.
-     *
-     * Gated by the `concurrencyCheckEnabled` developer setting.
-     * When the setting is disabled, this method is a no-op.
-     *
-     * When enabled (default), this method sets a `processing` flag on the fusion
-     * source's connector attributes. If another aggregation is already in progress
-     * (the flag is already `true`), it **resets the flag** back to `false` and throws
-     * a `ConnectorError`, asking the user to verify there is no ongoing aggregation
-     * before retrying. This self-healing approach means a stuck flag from a prior
-     * crash is automatically cleared on the next attempt, so the subsequent retry
-     * will succeed.
-     *
-     * @throws {ConnectorError} if the processing flag is already active
-     */
     public async setProcessLock(): Promise<void> {
         if (!this.concurrencyCheckEnabled) {
             this.log.debug('Concurrency check is disabled, skipping processing lock.')
@@ -1037,19 +859,15 @@ export class SourceService {
 
         const fusionSourceId = this.fusionSourceId
 
-        const { sourcesApi } = this.client
-        const getSource = async () => {
-            const response = await sourcesApi.getSource({ id: fusionSourceId })
-            return response.data
-        }
-        const source = await this.client.execute(getSource, QueuePriority.HIGH, 'SourceService>setProcessLock')
-        assert(source, 'Failed to fetch fusion source to check processing lock. The API call returned no data.')
+        const currentSource = await this.client.call(
+            (api) => api.sources.getSource({ id: fusionSourceId }).then((r) => r.data),
+            { priority: QueuePriority.HIGH, context: 'SourceService>setProcessLock executeGetSource' }
+        )
+        assert(currentSource, 'Failed to fetch fusion source to check processing lock. The API call returned no data.')
 
-        const processing = (source!.connectorAttributes as any)?.processing
+        const processing = (currentSource!.connectorAttributes as any)?.processing
         if (processing === 'true' || processing === true) {
             this.log.warn('Processing flag is active. Aborting this run.')
-            // Reset the flag so the next attempt can proceed
-            // await this.releaseProcessLock()
             throw new ConnectorError(
                 'An account aggregation is already in progress or the previous one did not finish cleanly. ' +
                     'Please verify no other aggregation is running and try again.',
@@ -1064,20 +882,41 @@ export class SourceService {
             true,
             'SourceService>setProcessLock'
         )
+        this.processLockAcquired = true
     }
 
     /**
-     * Release the processing lock on the fusion source.
-     *
-     * Gated by the `concurrencyCheckEnabled` developer setting.
-     * When the setting is disabled, this method is a no-op.
-     *
-     * Called in `finally` blocks to ensure the lock is always released after an aggregation
-     * completes (whether successfully or with an error). Errors during release are logged
-     * but not re-thrown, since this runs during cleanup.
+     * Delete the `processing` connector attribute.
+     * Reset accounts uses this so a prior lock does not remain on the source.
+     * Clears the in-memory lock so a later release does not write the attribute back.
      */
+    public async removeProcessingAttribute(): Promise<void> {
+        const fusionSourceId = this.fusionSourceId
+        const currentSource = await this.client.call(
+            (api) => api.sources.getSource({ id: fusionSourceId }).then((r) => r.data),
+            { priority: QueuePriority.HIGH, context: 'SourceService>removeProcessingAttribute' }
+        )
+        assert(
+            currentSource,
+            'Failed to fetch fusion source to remove the processing config option. The API call returned no data.'
+        )
+        const attributes = currentSource.connectorAttributes as ConnectorAttributes | undefined
+        if (!attributes || !Object.prototype.hasOwnProperty.call(attributes, 'processing')) {
+            this.processLockAcquired = false
+            return
+        }
+
+        this.log.info('Removing processing config option.')
+        const requestParameters = buildSourceConfigRemove(fusionSourceId, '/connectorAttributes/processing')
+        await this.client.call((api) => api.sources.updateSource(requestParameters).then((r) => r.data), {
+            priority: QueuePriority.HIGH,
+            context: 'SourceService>removeProcessingAttribute',
+        })
+        this.processLockAcquired = false
+    }
+
     public async releaseProcessLock(): Promise<void> {
-        if (!this.concurrencyCheckEnabled) {
+        if (!this.concurrencyCheckEnabled || !this.processLockAcquired) {
             return
         }
 
@@ -1090,26 +929,59 @@ export class SourceService {
                 false,
                 'SourceService>releaseProcessLock'
             )
+            this.processLockAcquired = false
         } catch (error) {
             this.log.error(
                 `Failed to release processing lock: ${error instanceof Error ? error.message : String(error)}`
             )
-            // Don't throw here as this is typically called in cleanup
         }
     }
 
     // ------------------------------------------------------------------------
-    // Public Batch Cumulative Count Methods
+    // Public Batch Cumulative Count & Watermark Methods
     // ------------------------------------------------------------------------
 
-    /**
-     * Persist the current batch cumulative count to the fusion source configuration.
-     *
-     * Called at the end of a successful account list operation so that the next run
-     * knows how many accounts were previously fetched per source. Only writes to the
-     * API when at least one source has an `accountLimit` (i.e. batch mode is active).
-     */
+    public getBatchCumulativeCount(): Readonly<Record<string, number>> {
+        return this.batchCumulativeCount
+    }
+
+    public getBatchWatermarkTimestamp(): Readonly<Record<string, string>> {
+        return this.batchWatermarkTimestamp
+    }
+
+    public async saveBatchWatermarkTimestamp(): Promise<void> {
+        if (Object.keys(this.batchWatermarkTimestamp).length === 0) {
+            return
+        }
+
+        const fusionSourceId = this.fusionSourceId
+        this.log.info(`Saving batch watermark timestamp: ${JSON.stringify(this.batchWatermarkTimestamp)}`)
+        await this.patchSourceConfig(
+            fusionSourceId,
+            '/connectorAttributes/batchWatermarkTimestamp',
+            this.batchWatermarkTimestamp,
+            'SourceService>saveBatchWatermarkTimestamp'
+        )
+    }
+
+    public async resetBatchWatermarkTimestamp(): Promise<void> {
+        if (Object.keys(this.batchWatermarkTimestamp).length === 0) {
+            return
+        }
+
+        this.batchWatermarkTimestamp = {}
+        const fusionSourceId = this.fusionSourceId
+        this.log.info('Resetting batch watermark timestamp')
+        await this.patchSourceConfig(
+            fusionSourceId,
+            '/connectorAttributes/batchWatermarkTimestamp',
+            {},
+            'SourceService>resetBatchWatermarkTimestamp'
+        )
+    }
+
     public async saveBatchCumulativeCount(): Promise<void> {
+        await this.saveBatchWatermarkTimestamp()
         if (Object.keys(this.batchCumulativeCount).length === 0) {
             return
         }
@@ -1124,15 +996,8 @@ export class SourceService {
         )
     }
 
-    /**
-     * Clear the persisted batch cumulative count from the fusion source configuration.
-     *
-     * Called during a reset operation so that the next run starts fresh with no
-     * cumulative offset, effectively re-fetching only the base `accountLimit`
-     * number of accounts per source. No-op when batch mode was never active
-     * (no persisted cumulative counts exist).
-     */
     public async resetBatchCumulativeCount(): Promise<void> {
+        await this.resetBatchWatermarkTimestamp()
         if (Object.keys(this.batchCumulativeCount).length === 0) {
             return
         }
@@ -1152,141 +1017,39 @@ export class SourceService {
     // Public Reverse Correlation Setup Methods
     // ------------------------------------------------------------------------
 
-    /**
-     * Validate that a reverse correlation attribute name does not overlap with
-     * existing attribute mappings, normal/unique definitions, or source schema attributes.
-     */
     public validateNoAttributeOverlap(attributeName: string, schemaAttributeNames: Set<string>): void {
-        const lowerName = attributeName.toLowerCase()
-
-        for (const attrMap of this.config.attributeMaps ?? []) {
-            if (attrMap.newAttribute.toLowerCase() === lowerName) {
-                throw new ConnectorError(
-                    `Reverse correlation attribute "${attributeName}" conflicts with attribute mapping "${attrMap.newAttribute}".`,
-                    ConnectorErrorType.Generic
-                )
-            }
-        }
-
-        for (const def of this.config.normalAttributeDefinitions ?? []) {
-            if (def.name.toLowerCase() === lowerName) {
-                throw new ConnectorError(
-                    `Reverse correlation attribute "${attributeName}" conflicts with normal attribute definition "${def.name}".`,
-                    ConnectorErrorType.Generic
-                )
-            }
-        }
-
-        for (const def of this.config.uniqueAttributeDefinitions ?? []) {
-            if (def.name.toLowerCase() === lowerName) {
-                throw new ConnectorError(
-                    `Reverse correlation attribute "${attributeName}" conflicts with unique attribute definition "${def.name}".`,
-                    ConnectorErrorType.Generic
-                )
-            }
-        }
-
-        if (schemaAttributeNames.has(lowerName)) {
-            throw new ConnectorError(
-                `Reverse correlation attribute "${attributeName}" conflicts with an existing source account schema attribute.`,
-                ConnectorErrorType.Generic
-            )
-        }
+        validateNoAttributeOverlapImpl(this.config, attributeName, schemaAttributeNames)
     }
 
-    /**
-     * Ensure all ISC entities for reverse correlation are properly configured.
-     * Called once per source with `correlationMode === 'reverse'` during aggregation setup.
-     */
     public async ensureReverseCorrelationSetup(
         sourceConfig: SourceConfig,
         schemaAttributeNames: Set<string>
     ): Promise<void> {
-        const { correlationAttribute, correlationDisplayName, name: sourceName } = sourceConfig
-        assert(correlationAttribute, `Reverse correlation attribute name is required for source "${sourceName}"`)
-        assert(correlationDisplayName, `Reverse correlation display name is required for source "${sourceName}"`)
-
-        this.validateNoAttributeOverlap(correlationAttribute, schemaAttributeNames)
-
-        const sourceInfo = this.sourcesByName.get(sourceName)
-        assert(sourceInfo, `Source "${sourceName}" not found`)
-
-        const scope = requiresFullReverseCorrelationArtifacts(sourceConfig) ? 'full' : 'minimal'
-        this.log.info(
-            `Setting up reverse correlation for source "${sourceName}" (${scope}): attribute="${correlationAttribute}", displayName="${correlationDisplayName}"`
-        )
-
-        await this.ensureReverseCorrelationSetupPhases(
-            correlationAttribute,
-            correlationDisplayName,
-            sourceInfo.id,
-            sourceConfig
-        )
-
-        const initialStatus = await this.getReverseCorrelationSetupStatus(
-            correlationAttribute,
-            sourceInfo.id,
-            sourceConfig
-        )
-        if (initialStatus.isConsistent) {
-            this.reverseCorrelationReadinessBySourceName.add(sourceName)
-            return
-        }
-
-        this.log.warn(
-            `Reverse correlation setup verification failed for source "${sourceName}" (missing: ${initialStatus.missingArtifacts.join(', ')}). Attempting one auto-repair pass.`
-        )
-        await this.repairReverseCorrelationSetup(
-            correlationAttribute,
-            correlationDisplayName,
-            sourceInfo.id,
-            initialStatus,
-            sourceConfig
-        )
-
-        const repairedStatus = await this.getReverseCorrelationSetupStatus(
-            correlationAttribute,
-            sourceInfo.id,
-            sourceConfig
-        )
-        if (!repairedStatus.isConsistent) {
-            throw new ConnectorError(
-                `Reverse correlation setup is inconsistent for source "${sourceName}" after auto-repair. Missing artifacts: ${repairedStatus.missingArtifacts.join(', ')}.`,
-                ConnectorErrorType.Generic
-            )
-        }
-        this.reverseCorrelationReadinessBySourceName.add(sourceName)
-        this.log.info(`Reverse correlation setup verified for source "${sourceName}"`)
+        return runEnsureReverseCorrelationSetup(this.reverseCorrelationDeps, sourceConfig, schemaAttributeNames, {
+            ensureReverseCorrelationSetupPhases: (...args) => this.ensureReverseCorrelationSetupPhases(...args),
+            getReverseCorrelationSetupStatus: (...args) => this.getReverseCorrelationSetupStatus(...args),
+            repairReverseCorrelationSetup: (...args) => this.repairReverseCorrelationSetup(...args),
+        })
     }
 
-    /**
-     * Reset reverse-correlation readiness cache (e.g. at account-list aggregation start).
-     * Allows {@link ensureReverseCorrelationSetup} to re-verify each run before per-account processing.
-     */
     public clearReverseCorrelationReadinessCache(): void {
-        this.reverseCorrelationReadinessBySourceName.clear()
+        clearReverseCorrelationReadinessCacheImpl(this.reverseCorrelationDeps)
     }
 
-    /**
-     * Validate reverse-correlation prerequisites for runtime operations.
-     * Throws when setup is incomplete.
-     */
+    public async setupReverseCorrelationSources(schemaAttrNames: Set<string>): Promise<number> {
+        return setupReverseCorrelationSourcesImpl(
+            this.reverseCorrelationDeps,
+            this.sources,
+            schemaAttrNames,
+            (sourceConfig, schemaAttributeNames) =>
+                this.ensureReverseCorrelationSetup(sourceConfig, schemaAttributeNames)
+        )
+    }
+
     public async assertReverseCorrelationReady(sourceConfig: SourceConfig): Promise<void> {
-        const { correlationAttribute, name: sourceName } = sourceConfig
-        assert(correlationAttribute, `Reverse correlation attribute name is required for source "${sourceName}"`)
-        if (this.reverseCorrelationReadinessBySourceName.has(sourceName)) {
-            return
-        }
-        const sourceInfo = this.sourcesByName.get(sourceName)
-        assert(sourceInfo, `Source "${sourceName}" not found`)
-        const status = await this.getReverseCorrelationSetupStatus(correlationAttribute, sourceInfo.id, sourceConfig)
-        if (!status.isConsistent) {
-            throw new ConnectorError(
-                `Reverse correlation prerequisites are not ready for source "${sourceName}". Missing artifacts: ${status.missingArtifacts.join(', ')}.`,
-                ConnectorErrorType.Generic
-            )
-        }
-        this.reverseCorrelationReadinessBySourceName.add(sourceName)
+        return runAssertReverseCorrelationReady(this.reverseCorrelationDeps, sourceConfig, (...args) =>
+            this.getReverseCorrelationSetupStatus(...args)
+        )
     }
 
     private async ensureReverseCorrelationSetupPhases(
@@ -1339,476 +1102,28 @@ export class SourceService {
         managedSourceId: string,
         sourceConfig: SourceConfig
     ): Promise<ReverseCorrelationSetupStatus> {
-        const missingArtifacts: ReverseCorrelationArtifact[] = []
-        const full = requiresFullReverseCorrelationArtifacts(sourceConfig)
-
-        if (full) {
-            const fusionSchemaReady = await this.hasFusionSchemaAttribute(correlationAttribute)
-            if (!fusionSchemaReady) {
-                missingArtifacts.push('fusion_schema_attribute')
-            }
-        }
-
-        const identityAttributeReady = await this.hasSearchableIdentityAttribute(correlationAttribute)
-        if (!identityAttributeReady) {
-            missingArtifacts.push('identity_attribute')
-        }
-
-        if (full) {
-            const identityProfileReady = await this.hasIdentityProfileMapping(correlationAttribute, sourceConfig)
-            if (!identityProfileReady) {
-                missingArtifacts.push('identity_profile_mapping')
-            }
-        }
-
-        const managedCorrelationReady = await this.hasManagedSourceCorrelation(correlationAttribute, managedSourceId)
-        if (!managedCorrelationReady) {
-            missingArtifacts.push('managed_source_correlation')
-        }
-
-        return {
-            isConsistent: missingArtifacts.length === 0,
-            missingArtifacts,
-        }
+        return getReverseCorrelationSetupStatusImpl(
+            this.reverseCorrelationDeps,
+            correlationAttribute,
+            managedSourceId,
+            sourceConfig
+        )
     }
 
-    /**
-     * Ensure the dedicated reverse correlation attribute exists in the Fusion source's account schema.
-     */
     private async ensureFusionSchemaAttribute(attributeName: string, displayName: string): Promise<void> {
-        const fusionSourceId = this.fusionSourceId
-        const schemas = await this.listSourceSchemas(fusionSourceId)
-        const accountSchema = schemas.find((s) => s.name === 'account')
-        assert(accountSchema, 'Fusion source account schema not found')
-
-        const existingAttr = accountSchema.attributes?.find(
-            (a) => a.name?.toLowerCase() === attributeName.toLowerCase()
-        )
-        if (existingAttr) {
-            this.log.debug(`Fusion schema attribute "${attributeName}" already exists`)
-            return
-        }
-
-        const newAttr: AttributeDefinitionV2025 = {
-            name: attributeName,
-            description: displayName,
-            type: AttributeDefinitionTypeV2025.String,
-            isMulti: false,
-            isEntitlement: false,
-            isGroup: false,
-        }
-
-        const updatedAttributes: AttributeDefinitionV2025[] = [...(accountSchema.attributes ?? []), newAttr]
-
-        const updatedSchema: SchemaV2025 = {
-            ...accountSchema,
-            attributes: updatedAttributes,
-        }
-
-        const requestParameters: SourcesV2025ApiPutSourceSchemaRequest = {
-            sourceId: fusionSourceId,
-            schemaId: accountSchema.id!,
-            schemaV2025: updatedSchema,
-        }
-
-        const { sourcesApi } = this.client
-        const updated = await this.client.execute(
-            () => sourcesApi.putSourceSchema(requestParameters).then((r) => r.data),
-            QueuePriority.HIGH,
-            `SourceService>ensureFusionSchemaAttribute ${attributeName}`
-        )
-        if (!updated) {
-            throw new ConnectorError(
-                `Failed to add reverse correlation attribute "${attributeName}" to Fusion source schema.`,
-                ConnectorErrorType.Generic
-            )
-        }
-
-        this.sourceSchemasCache.delete(fusionSourceId)
-
-        this.log.info(`Added reverse correlation attribute "${attributeName}" to Fusion source schema`)
+        return ensureFusionSchemaAttributeImpl(this.reverseCorrelationDeps, attributeName, displayName)
     }
 
-    /**
-     * Ensure the ISC identity attribute exists and is searchable.
-     */
     private async ensureIdentityAttribute(attributeName: string, displayName: string): Promise<void> {
-        const { identityAttributesApi } = this.client
-
-        const existing = await this.client.execute(
-            () => identityAttributesApi.getIdentityAttribute({ name: attributeName }).then((r) => r.data),
-            QueuePriority.HIGH,
-            `SourceService>ensureIdentityAttribute get ${attributeName}`
-        )
-
-        if (existing) {
-            if (existing.searchable) {
-                this.log.debug(`Identity attribute "${attributeName}" already exists and is searchable`)
-                return
-            }
-            const updated = await this.client.execute(
-                () =>
-                    identityAttributesApi
-                        .putIdentityAttribute({
-                            name: attributeName,
-                            identityAttributeV2025: {
-                                name: attributeName,
-                                displayName,
-                                searchable: true,
-                                type: 'string',
-                                multi: false,
-                                standard: false,
-                                system: false,
-                            },
-                        })
-                        .then((r) => r.data),
-                QueuePriority.HIGH,
-                `SourceService>ensureIdentityAttribute update ${attributeName}`
-            )
-            if (!updated) {
-                throw new ConnectorError(
-                    `Failed to update identity attribute "${attributeName}" to searchable.`,
-                    ConnectorErrorType.Generic
-                )
-            }
-            this.log.info(`Updated identity attribute "${attributeName}" to be searchable`)
-            return
-        }
-
-        const createPayload = {
-            identityAttributeV2025: {
-                name: attributeName,
-                displayName,
-                searchable: true,
-                type: 'string',
-                multi: false,
-                standard: false,
-                system: false,
-            },
-        }
-        let created: any
-        try {
-            created = await this.client.execute(
-                () => identityAttributesApi.createIdentityAttribute(createPayload).then((r) => r.data),
-                QueuePriority.HIGH,
-                `SourceService>ensureIdentityAttribute create ${attributeName}`,
-                undefined,
-                true
-            )
-        } catch (error: any) {
-            if (this.isIdentityAttributeAlreadyExistsError(error)) {
-                this.log.warn(
-                    `Create reported existing identity attribute "${attributeName}". Retrying as idempotent update to searchable=true.`
-                )
-                const updated = await this.client.execute(
-                    () =>
-                        identityAttributesApi
-                            .putIdentityAttribute({
-                                name: attributeName,
-                                identityAttributeV2025: {
-                                    name: attributeName,
-                                    displayName,
-                                    searchable: true,
-                                    type: 'string',
-                                    multi: false,
-                                    standard: false,
-                                    system: false,
-                                },
-                            })
-                            .then((r) => r.data),
-                    QueuePriority.HIGH,
-                    `SourceService>ensureIdentityAttribute update-after-conflict ${attributeName}`
-                )
-                if (updated) {
-                    this.log.info(
-                        `Updated existing identity attribute "${attributeName}" to be searchable after create conflict`
-                    )
-                    return
-                }
-            }
-            throw new ConnectorError(
-                buildIdentityAttributeCreateErrorMessage(attributeName, error),
-                ConnectorErrorType.Generic
-            )
-        }
-        if (!created) {
-            throw new ConnectorError(
-                `Failed to create searchable identity attribute "${attributeName}".`,
-                ConnectorErrorType.Generic
-            )
-        }
-        this.log.info(`Created searchable identity attribute "${attributeName}"`)
+        return ensureIdentityAttributeImpl(this.reverseCorrelationDeps, attributeName, displayName)
     }
 
-    private isIdentityAttributeAlreadyExistsError(error: any): boolean {
-        const detailCode = String(error?.response?.data?.detailCode ?? '').toLowerCase()
-        const detailMessage = String(error?.response?.data?.detailMessage ?? '').toLowerCase()
-        const message = error instanceof Error ? error.message.toLowerCase() : String(error ?? '').toLowerCase()
-        const apiMessages = Array.isArray(error?.response?.data?.messages)
-            ? error.response.data.messages.map((m: any) => String(m?.text ?? '').toLowerCase()).join(' | ')
-            : ''
-        const combined = `${detailCode} ${detailMessage} ${message} ${apiMessages}`
-        return combined.includes('already exists') || combined.includes('duplicate')
-    }
-
-    /**
-     * Ensure the Identity Fusion NG source's identity profile has a mapping from the
-     * Fusion account attribute to the identity attribute.
-     */
     private async ensureIdentityProfileMapping(attributeName: string, sourceConfig: SourceConfig): Promise<void> {
-        const fusionSourceId = this.fusionSourceId
-        const fusionSource = this.getFusionSource()
-        const { identityProfilesApi } = this.client
-
-        const profiles = await this.client.paginate(
-            (params: IdentityProfilesV2025ApiListIdentityProfilesRequest) =>
-                identityProfilesApi.listIdentityProfiles(params),
-            {},
-            QueuePriority.HIGH,
-            'SourceService>ensureIdentityProfileMapping listProfiles'
-        )
-
-        const matchingProfiles = profiles.filter(
-            (p: any) => p.authoritativeSource?.id === fusionSourceId || p.source?.id === fusionSourceId
-        )
-        if (matchingProfiles.length === 0) {
-            if (!requiresFullReverseCorrelationArtifacts(sourceConfig)) {
-                this.log.warn(
-                    `No identity profile found with authoritative source "${fusionSource?.name ?? fusionSourceId}" while configuring reverse correlation attribute "${attributeName}". ` +
-                        'Skipping identity profile mapping (non-authoritative source).'
-                )
-                return
-            }
-            throw new ConnectorError(
-                `No identity profile found with authoritative source "${fusionSource?.name ?? fusionSourceId}" while configuring reverse correlation attribute "${attributeName}". ` +
-                    IDENTITY_PROFILE_PENDING_OPERATIONS_HINT,
-                ConnectorErrorType.Generic
-            )
-        }
-        this.log.info(
-            `Found ${matchingProfiles.length} identity profile(s) for fusion source "${fusionSource?.name ?? fusionSourceId}": ${matchingProfiles.map((p: any) => p.id).join(', ')}`
-        )
-
-        assert(fusionSource, 'Fusion source not found')
-
-        const newTransform = {
-            identityAttributeName: attributeName,
-            transformDefinition: {
-                type: 'accountAttribute',
-                attributes: {
-                    sourceId: fusionSourceId,
-                    sourceName: fusionSource.name,
-                    attributeName,
-                },
-            },
-        }
-        for (const profile of matchingProfiles) {
-            const transforms = profile.identityAttributeConfig?.attributeTransforms ?? []
-            const existingIndex = transforms.findIndex((t) => t.identityAttributeName === attributeName)
-
-            if (existingIndex >= 0) {
-                const existing = transforms[existingIndex]
-                if (
-                    this.isDesiredIdentityProfileTransform(existing, attributeName, fusionSource.name, fusionSourceId)
-                ) {
-                    this.log.info(
-                        `Identity profile ${profile.id} already maps "${attributeName}" from source "${fusionSource.name}"`
-                    )
-                } else {
-                    this.log.info(
-                        `Identity profile ${profile.id} already defines a mapping for identity attribute "${attributeName}"; ` +
-                            'leaving it unchanged so a custom transform is not overwritten.'
-                    )
-                }
-                continue
-            }
-
-            const nextTransforms = [...transforms, newTransform]
-
-            const hasIdentityAttributeConfig = !!profile.identityAttributeConfig
-            const jsonPatchOperationV2025 = hasIdentityAttributeConfig
-                ? [
-                      {
-                          op: 'replace' as JsonPatchOperationV2025OpV2025,
-                          path: '/identityAttributeConfig/attributeTransforms',
-                          value: nextTransforms,
-                      },
-                  ]
-                : [
-                      {
-                          op: 'add' as JsonPatchOperationV2025OpV2025,
-                          path: '/identityAttributeConfig',
-                          value: {
-                              attributeTransforms: nextTransforms,
-                          },
-                      },
-                  ]
-
-            let updatedProfile: any
-            try {
-                updatedProfile = await this.client.execute(
-                    () =>
-                        identityProfilesApi
-                            .updateIdentityProfile({
-                                identityProfileId: profile.id!,
-                                jsonPatchOperationV2025,
-                            })
-                            .then((r) => r.data),
-                    QueuePriority.HIGH,
-                    `SourceService>ensureIdentityProfileMapping upsert ${attributeName} profile=${profile.id}`,
-                    undefined,
-                    true
-                )
-            } catch (error: any) {
-                throw new ConnectorError(
-                    buildIdentityProfileUpsertErrorMessage(profile.id!, attributeName, error),
-                    ConnectorErrorType.Generic
-                )
-            }
-            if (!updatedProfile) {
-                throw new ConnectorError(
-                    `Failed to update identity profile ${profile.id} for reverse correlation attribute "${attributeName}". ` +
-                        IDENTITY_PROFILE_PENDING_OPERATIONS_HINT,
-                    ConnectorErrorType.Generic
-                )
-            }
-            this.log.info(`Added identity profile mapping for attribute "${attributeName}" on profile ${profile.id}`)
-
-            const verified = await this.waitForIdentityProfileMapping(
-                profile.id!,
-                attributeName,
-                fusionSource.name,
-                fusionSourceId
-            )
-            if (!verified) {
-                throw new ConnectorError(
-                    `Identity profile mapping verification failed for profile ${profile.id} and attribute "${attributeName}". ` +
-                        IDENTITY_PROFILE_PENDING_OPERATIONS_HINT,
-                    ConnectorErrorType.Generic
-                )
-            }
-            this.log.info(
-                `Verified identity profile mapping for profile ${profile.id} and attribute "${attributeName}"`
-            )
-        }
+        return ensureIdentityProfileMappingImpl(this.reverseCorrelationDeps, attributeName, sourceConfig)
     }
 
-    /**
-     * Ensure the managed source's correlation config includes a rule mapping the
-     * account's identity attribute (schema ID) to the reverse correlation identity attribute.
-     */
     private async ensureManagedSourceCorrelation(attributeName: string, managedSourceId: string): Promise<void> {
-        const { sourcesApi } = this.client
-
-        const schemas = await this.listSourceSchemas(managedSourceId)
-        const accountSchema = schemas.find((s) => s.name === 'account')
-        assert(accountSchema, `Managed source ${managedSourceId} account schema not found`)
-        const accountIdAttribute = accountSchema.identityAttribute
-        assert(
-            accountIdAttribute,
-            `Managed source ${managedSourceId} account schema has no identity attribute (ID) defined`
-        )
-
-        const correlationConfig = await this.client.execute(
-            () =>
-                sourcesApi
-                    .getCorrelationConfig({
-                        id: managedSourceId,
-                    } as SourcesV2025ApiGetCorrelationConfigRequest)
-                    .then((r) => r.data),
-            QueuePriority.HIGH,
-            `SourceService>ensureManagedSourceCorrelation get ${managedSourceId}`
-        )
-
-        const assignments = correlationConfig?.attributeAssignments ?? []
-        const alreadyExists = assignments.some((a) => a.property === attributeName && a.value === accountIdAttribute)
-        if (alreadyExists) {
-            this.log.debug(
-                `Managed source ${managedSourceId} already has correlation rule for "${attributeName}" -> "${accountIdAttribute}"`
-            )
-            return
-        }
-
-        const updatedConfig: CorrelationConfigV2025 = {
-            ...correlationConfig,
-            attributeAssignments: [
-                ...assignments,
-                {
-                    property: attributeName,
-                    value: accountIdAttribute,
-                    operation: 'EQ' as any,
-                    complex: false,
-                    ignoreCase: false,
-                    matchMode: undefined,
-                    filterString: undefined,
-                },
-            ],
-        }
-
-        const updated = await this.client.execute(
-            () =>
-                sourcesApi
-                    .putCorrelationConfig({
-                        id: managedSourceId,
-                        correlationConfigV2025: updatedConfig,
-                    } as SourcesV2025ApiPutCorrelationConfigRequest)
-                    .then((r) => r.data),
-            QueuePriority.HIGH,
-            `SourceService>ensureManagedSourceCorrelation put ${managedSourceId}`
-        )
-        if (!updated) {
-            throw new ConnectorError(
-                `Failed to update managed source correlation config for source ${managedSourceId} and attribute "${attributeName}".`,
-                ConnectorErrorType.Generic
-            )
-        }
-        this.log.info(
-            `Added correlation rule "${attributeName}" -> "${accountIdAttribute}" to managed source ${managedSourceId}`
-        )
-    }
-
-    private async hasFusionSchemaAttribute(attributeName: string): Promise<boolean> {
-        const schemas = await this.listSourceSchemas(this.fusionSourceId)
-        const accountSchema = schemas.find((s) => s.name === 'account')
-        assert(accountSchema, 'Fusion source account schema not found')
-        return (accountSchema.attributes ?? []).some((a) => a.name?.toLowerCase() === attributeName.toLowerCase())
-    }
-
-    private async hasSearchableIdentityAttribute(attributeName: string): Promise<boolean> {
-        const { identityAttributesApi } = this.client
-        const existing = await this.client.execute(
-            () => identityAttributesApi.getIdentityAttribute({ name: attributeName }).then((r) => r.data),
-            QueuePriority.HIGH,
-            `SourceService>hasSearchableIdentityAttribute get ${attributeName}`
-        )
-        return !!existing?.searchable
-    }
-
-    private async hasIdentityProfileMapping(attributeName: string, sourceConfig: SourceConfig): Promise<boolean> {
-        if (!requiresFullReverseCorrelationArtifacts(sourceConfig)) {
-            return true
-        }
-
-        const fusionSource = this.getFusionSource()
-        const fusionSourceId = this.fusionSourceId
-        assert(fusionSource, 'Fusion source not found')
-        const { identityProfilesApi } = this.client
-        const profiles = await this.client.paginate(
-            (params: IdentityProfilesV2025ApiListIdentityProfilesRequest) =>
-                identityProfilesApi.listIdentityProfiles(params),
-            {},
-            QueuePriority.HIGH,
-            `SourceService>hasIdentityProfileMapping listProfiles ${attributeName}`
-        )
-        const matchingProfiles = profiles.filter(
-            (p: any) => p.authoritativeSource?.id === fusionSourceId || p.source?.id === fusionSourceId
-        )
-        if (matchingProfiles.length === 0) {
-            return false
-        }
-        return matchingProfiles.every((profile: any) =>
-            this.profileHasIdentityAttributeTransform(profile, attributeName)
-        )
+        return ensureManagedSourceCorrelationImpl(this.reverseCorrelationDeps, attributeName, managedSourceId)
     }
 
     private async waitForIdentityProfileMapping(
@@ -1817,272 +1132,92 @@ export class SourceService {
         fusionSourceName: string,
         fusionSourceId: string
     ): Promise<boolean> {
-        const maxAttempts = 3
-        const waitMs = 1500
-        for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-            const profiles = await this.fetchIdentityProfiles(
-                `SourceService>waitForIdentityProfileMapping ${attributeName} profile=${profileId} attempt=${attempt}`
-            )
-            const profile = profiles.find((p: any) => p.id === profileId)
-            const transforms = profile?.identityAttributeConfig?.attributeTransforms ?? []
-            const verified = transforms.some((t: any) =>
-                this.isDesiredIdentityProfileTransform(t, attributeName, fusionSourceName, fusionSourceId)
-            )
-            if (verified) {
-                return true
-            }
-            if (attempt < maxAttempts) {
-                await this.sleep(waitMs)
-            }
-        }
-        return false
-    }
-
-    private async fetchIdentityProfiles(context: string): Promise<any[]> {
-        const { identityProfilesApi } = this.client
-        return this.client.paginate(
-            (params: IdentityProfilesV2025ApiListIdentityProfilesRequest) =>
-                identityProfilesApi.listIdentityProfiles(params),
-            {},
-            QueuePriority.HIGH,
-            context
+        return waitForIdentityProfileMappingImpl(
+            this.reverseCorrelationDeps,
+            profileId,
+            attributeName,
+            fusionSourceName,
+            fusionSourceId
         )
-    }
-
-    /** True if the profile defines any transform for this identity attribute (custom or default). */
-    private profileHasIdentityAttributeTransform(profile: any, attributeName: string): boolean {
-        const transforms = profile?.identityAttributeConfig?.attributeTransforms ?? []
-        return transforms.some((t: any) => t?.identityAttributeName === attributeName)
-    }
-
-    private isDesiredIdentityProfileTransform(
-        transform: any,
-        attributeName: string,
-        fusionSourceName: string,
-        fusionSourceId: string
-    ): boolean {
-        if (transform?.identityAttributeName !== attributeName) {
-            return false
-        }
-        if (transform?.transformDefinition?.type !== 'accountAttribute') {
-            return false
-        }
-        const transformAttrs = transform?.transformDefinition?.attributes ?? {}
-        const sourceMatches =
-            transformAttrs.sourceName === fusionSourceName || transformAttrs.sourceId === fusionSourceId
-        return sourceMatches && transformAttrs.attributeName === attributeName
-    }
-
-    private async sleep(ms: number): Promise<void> {
-        await new Promise((resolve) => setTimeout(resolve, ms))
-    }
-
-    private async hasManagedSourceCorrelation(attributeName: string, managedSourceId: string): Promise<boolean> {
-        const { sourcesApi } = this.client
-        const schemas = await this.listSourceSchemas(managedSourceId)
-        const accountSchema = schemas.find((s) => s.name === 'account')
-        assert(accountSchema, `Managed source ${managedSourceId} account schema not found`)
-        const accountIdAttribute = accountSchema.identityAttribute
-        if (!accountIdAttribute) {
-            return false
-        }
-
-        const correlationConfig = await this.client.execute(
-            () =>
-                sourcesApi
-                    .getCorrelationConfig({
-                        id: managedSourceId,
-                    } as SourcesV2025ApiGetCorrelationConfigRequest)
-                    .then((r) => r.data),
-            QueuePriority.HIGH,
-            `SourceService>hasManagedSourceCorrelation get ${managedSourceId}`
-        )
-        const assignments = correlationConfig?.attributeAssignments ?? []
-        return assignments.some((a) => a.property === attributeName && a.value === accountIdAttribute)
     }
 
     // ------------------------------------------------------------------------
-    // Private Helper Methods
+    // Module dependency builders
     // ------------------------------------------------------------------------
 
-    /**
-     * Lazily compile and cache per-source Accounts JMESPath filters.
-     */
-    private getCompiledAccountJmespathFilter(sourceInfo: SourceInfo): CompiledAccountJmespathFilter | undefined {
-        if (!sourceInfo.isManaged) {
-            return undefined
+    private get aggregationTaskDeps(): SourceAggregationTaskDeps {
+        return {
+            log: this.log,
+            client: this.client,
+            sourcesById: this.sourcesById,
         }
-
-        const expression = sourceInfo.config?.accountJmespathFilter
-        if (!expression || expression.trim().length === 0) {
-            this.accountJmespathFiltersBySourceName.delete(sourceInfo.name)
-            return undefined
-        }
-
-        const cached = this.accountJmespathFiltersBySourceName.get(sourceInfo.name)
-        if (cached && cached.expression === expression) {
-            return cached
-        }
-
-        const compiled = compileAccountPageJmespathFilter(sourceInfo.name, expression)
-        if (!compiled) {
-            this.accountJmespathFiltersBySourceName.delete(sourceInfo.name)
-            return undefined
-        }
-
-        this.accountJmespathFiltersBySourceName.set(sourceInfo.name, compiled)
-        return compiled
     }
 
-    /**
-     * Applies Accounts JMESPath filter on a paginated batch represented as { accounts: [...] }.
-     */
-    private applyManagedJmespathFilter(sourceInfo: SourceInfo, accounts: Account[]): Account[] {
-        const compiled = this.getCompiledAccountJmespathFilter(sourceInfo)
-        if (!compiled) {
-            return accounts
+    private get discoveryDeps(): SourceDiscoveryDeps {
+        return {
+            log: this.log,
+            client: this.client,
+            run: this.run,
+            state: {
+                sources: this.sources,
+                spConnectorInstanceId: this.spConnectorInstanceId,
+                allSources: this.allSourcesValue,
+                fusionSourceId: this.fusionSourceIdValue,
+                fusionSourceOwner: this.fusionSourceOwnerValue,
+                fusionSourceManagementWorkgroupId: this.fusionSourceManagementWorkgroupId,
+                sourcesById: this.sourcesById,
+                workgroupMemberIdsByWorkgroupId: this.workgroupMemberIdsByWorkgroupId,
+                accountJmespathFiltersBySourceName: this.accountJmespathFiltersBySourceName,
+            },
+            ...(this.internalRecordsDir ? { internalRecordsDir: this.internalRecordsDir } : {}),
         }
-        return compiled.filterAccountPage(accounts)
     }
 
-    private matchesManagedJmespathFilter(sourceInfo: SourceInfo, account: Account): boolean {
-        if (!sourceInfo.isManaged) {
-            return true
+    private get managedAccountFetcherDeps(): ManagedAccountFetcherDeps {
+        return {
+            log: this.log,
+            run: this.run,
+            managedSources: this.managedSources,
+            batchLimitedSourceNames: this.batchLimitedSourceNames,
+            batchCumulativeCount: this.batchCumulativeCount,
+            batchWatermarkTimestamp: this.batchWatermarkTimestamp,
+            accountJmespathFiltersBySourceName: this.accountJmespathFiltersBySourceName,
+            fetchAccountsBySourceIdGenerator: this.fetchAccountsBySourceIdGenerator.bind(this),
+            ...(this.referencedAttributeSet ? { referencedAttributeSet: this.referencedAttributeSet } : {}),
+            ...(this.internalRecordsDir ? { internalRecordsDir: this.internalRecordsDir } : {}),
         }
-        return this.applyManagedJmespathFilter(sourceInfo, [account]).length > 0
     }
 
-    /**
-     * Client-side machine account check. This cannot be done via ISC account filters.
-     */
-    private isMachineManagedAccount(account: Account): boolean {
-        return account.isMachine === true
+    private get aggregatorDeps(): SourceAggregatorDeps {
+        return {
+            ...this.aggregationTaskDeps,
+            fusionSourceId: this.fusionSourceId,
+            managedSources: this.managedSources,
+            aggregationDateCache: this.aggregationDateCache,
+        }
     }
 
-    /**
-     * Remove machine accounts from managed-source batches before further processing.
-     */
-    private filterManagedMachineAccounts(accounts: Account[]): {
-        filteredAccounts: Account[]
-        discardedMachineCount: number
-    } {
-        const filteredAccounts: Account[] = []
-        let discardedMachineCount = 0
-
-        for (const account of accounts) {
-            if (this.isMachineManagedAccount(account)) {
-                discardedMachineCount++
-                continue
-            }
-            filteredAccounts.push(account)
+    private get reverseCorrelationCoreDeps(): Omit<ReverseCorrelationDeps, 'waitForIdentityProfileMapping'> {
+        return {
+            log: this.log,
+            client: this.client,
+            config: this.config,
+            run: this.run,
+            getFusionSourceId: () => this.fusionSourceId,
+            getFusionSource: () => this.getFusionSource(),
+            listSourceSchemas: (sourceId) => this.listSourceSchemas(sourceId),
+            invalidateSourceSchemasCache: (sourceId) => {
+                this.sourceSchemasCache.delete(sourceId)
+            },
+            reverseCorrelationReadinessBySourceName: this.reverseCorrelationReadinessBySourceName,
         }
-
-        return { filteredAccounts, discardedMachineCount }
     }
 
-    /**
-     * Check if a managed source should be aggregated based on fusion aggregation date
-     */
-    private async shouldAggregateSource(source: SourceInfo): Promise<boolean> {
-        assert(source.isManaged, 'Only managed sources can be aggregated')
-        const fusionLatestAggregationDate = await this.getLatestAggregationDate(this.fusionSourceId)
-        const latestSourceDate = await this.getLatestAggregationDate(source.id)
-
-        return fusionLatestAggregationDate > latestSourceDate
-    }
-
-    /**
-     * Aggregate managed source
-     */
-    private async aggregateManagedSource(
-        id: string,
-        disableOptimization?: boolean,
-        awaitTaskStatus: boolean = true
-    ): Promise<void> {
-        let completed = false
-        const sourceInfo = this.sourcesById.get(id)
-        const sourceName = sourceInfo?.name ?? id
-        const { sourcesApi, taskManagementApi } = this.client
-        const requestParameters: SourcesV2025ApiImportAccountsRequest = {
-            id,
-            disableOptimization: disableOptimization ? 'true' : undefined,
-        }
-        const importAccounts = async () => {
-            const response = await sourcesApi.importAccounts(requestParameters)
-            return response.data
-        }
-        const loadAccountsTask = await this.client.execute(
-            importAccounts,
-            QueuePriority.HIGH,
-            'SourceService>aggregateManagedSource importAccounts'
-        )
-        if (!loadAccountsTask) {
-            this.log.warn(
-                `Failed to trigger account aggregation for source ${sourceName} (${id}). The API call returned no data.`
-            )
-            return
-        }
-
-        if (!awaitTaskStatus) {
-            const taskId = loadAccountsTask?.task?.id ?? 'unknown'
-            this.log.info(
-                `Triggered managed source aggregation for ${sourceName} (${id}) with taskId=${taskId} (status polling skipped)`
-            )
-            return
-        }
-
-        const timeoutMinutes = sourceInfo?.config?.aggregationTimeout ?? 10
-        const pollIntervalMs = 30_000
-        const deadlineMs = Date.now() + timeoutMinutes * 60_000
-        const taskId = loadAccountsTask?.task?.id
-        let pollsExecuted = 0
-        let lastTaskStatus: any = undefined
-
-        if (!taskId) {
-            this.log.warn(`Aggregation task ID not found for source ${sourceName} (${id})`)
-        }
-
-        let firstPoll = true
-        while (!completed && taskId && (firstPoll || Date.now() < deadlineMs)) {
-            firstPoll = false
-            const requestParameters: TaskManagementV2025ApiGetTaskStatusRequest = {
-                id: taskId,
-            }
-            const getTaskStatus = async () => {
-                const response = await taskManagementApi.getTaskStatus(requestParameters)
-                return response.data
-            }
-            const taskStatus = await this.client.execute(
-                getTaskStatus,
-                QueuePriority.HIGH,
-                'SourceService>aggregateManagedSource getTaskStatus'
-            )
-            pollsExecuted++
-            lastTaskStatus = taskStatus
-
-            if (taskStatus?.completed) {
-                completed = true
-                break
-            }
-            const remainingMs = deadlineMs - Date.now()
-            if (remainingMs <= 0) {
-                break
-            }
-            await new Promise((resolve) => setTimeout(resolve, Math.min(pollIntervalMs, remainingMs)))
-        }
-        if (!completed) {
-            const lastStatusSummary = lastTaskStatus
-                ? JSON.stringify({
-                      completed: lastTaskStatus.completed,
-                      completionStatus: lastTaskStatus.completionStatus,
-                      type: lastTaskStatus.type,
-                      description: lastTaskStatus.description,
-                      messages: lastTaskStatus.messages,
-                  })
-                : 'none'
-            this.log.warn(
-                `Failed to aggregate managed accounts for source ${sourceName} (${id}). taskId=${taskId ?? 'unknown'}, timeoutMinutes=${timeoutMinutes}, pollIntervalMs=${pollIntervalMs}, pollsExecuted=${pollsExecuted}, lastTaskStatus=${lastStatusSummary}`
-            )
+    private get reverseCorrelationDeps(): ReverseCorrelationDeps {
+        return {
+            ...this.reverseCorrelationCoreDeps,
+            waitForIdentityProfileMapping: (profileId, attributeName, fusionSourceName, fusionSourceId) =>
+                this.waitForIdentityProfileMapping(profileId, attributeName, fusionSourceName, fusionSourceId),
         }
     }
 }

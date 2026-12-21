@@ -1,7 +1,7 @@
 {
     "name": "Identity Fusion NG",
     "description": "Identity Fusion NG is a connector that allows you to manage Identity Fusion accounts by mapping account attributes from multiple sources, defining new attributes and unique identifiers, and matching accounts with existing identities to prevent duplicates.",
-    "version": "2.1.7",
+    "version": "2.2.0",
     "commands": [
         "std:test-connection",
         "std:account:list",
@@ -11,42 +11,47 @@
         "std:account:create",
         "std:account:update",
         "std:account:discover-schema",
-        "std:entitlement:list",
-        "custom:dryrun"
+        "std:entitlement:list"
     ],
     "supportsCustomSchemas": true,
     "showDebugLoggingOption": true,
     "sourceConfigInitialValues": {
         "fusionFormExpirationDays": 7,
-        "fusionAverageScore": 80,
+        "fusionManualReviewScore": 80,
         "provisioningTimeout": 300,
-        "managedAccountsBatchSize": 100,
         "fusionMaxCandidatesForForm": 3,
+        "defaultLanguage": "en",
         "includeIdentities": true,
         "identityScopeQuery": "*",
         "maxHistoryMessages": 10,
-        "attributeMerge": "first",
-        "enableQueue": true,
-        "enableRetry": true,
+        "attributeMerge": "mainAccount",
         "maxRetries": 20,
         "requestsPerSecond": 10,
-        "maxConcurrentRequests": 10,
-        "processingWait": 60,
-        "retryDelay": 1000,
-        "batchSize": 250,
+        "maxConcurrentRequests": 20,
+        "parallelBatchSize": 16,
+        "processingWait": 180,
+        "heartbeatInterval": 10,
+        "managedAccountsBatchSize": 100,
+        "scoringMaxConcurrency": 12,
+        "logLevel": "info",
+        "externalProcessingEnabled": false,
+        "externalTargetUrl": "",
+        "externalTargetPassword": "",
+        "externalProxyEnabled": false,
+        "externalRecordingEnabled": false,
+        "recordingName": "",
+        "externalLoggingEnabled": false,
         "externalLoggingLevel": "info",
-        "proxyEnabled": false,
-        "proxyUrl": "",
-        "proxyPassword": "",
         "maxAttempts": 20,
         "digits": 1,
         "counterStart": 1,
         "case": "same",
         "expression": "#set($initial = $firstname.substring(0, 1))$initial$lastname",
         "useIncrementalCounter": false,
+        "counterPerBase": false,
         "refresh": false,
+        "static": false,
         "trim": false,
-        "force": false,
         "algorithm": "name-matcher",
         "enablePriority": true,
         "aggregationMode": "none",
@@ -61,30 +66,32 @@
                 {
                     "type": "section",
                     "sectionTitle": "Connection Settings",
-                    "sectionHelpMessage": "<strong>Configure how this connector connects to Identity Security Cloud.</strong><br><br>Use <strong>Identity Security Cloud API URL</strong> to specify the base URL of your ISC tenant (for example, <code>https://tenant.api.identitynow.com</code>).<br><br>Provide the <strong>Personal Access Token ID</strong> and <strong>Personal Access Token Secret</strong> for an account that has the required API permissions (Sources, Identities, Accounts, Workflows/Forms). These values are used to authenticate all connector operations.",
+                    "sectionHelpMessage": "<strong>Configure how this connector connects to Identity Security Cloud.</strong><br><br>Use <strong>Identity Security Cloud API URL</strong> to specify the base URL of your ISC tenant (for example, <code>https://tenant.api.identitynow.com</code>).<br><br>Provide the <strong>Personal Access Token ID</strong> and <strong>Personal Access Token Secret</strong> for an account that has the required API permissions (Sources, Identities, Accounts, Workflows/Forms). These values authenticate all connector operations.<br><br>See also: <a href=\"https://fernando-delosrios-sp.github.io/colab-saas-conn-sailpoint-identity-fusion/use-guides/operation/tune-api-performance/\">Tune API performance guide</a> · <a href=\"https://fernando-delosrios-sp.github.io/colab-saas-conn-sailpoint-identity-fusion/reference/pat-scopes/\">ISC PAT scopes reference</a>.",
                     "items": [
                         {
                             "key": "baseurl",
                             "label": "Identity Security Cloud API URL",
                             "type": "url",
                             "required": true,
-                            "helpKey": "Base URL of your Identity Security Cloud tenant (format: https://<tenant>.api.identitynow.com)"
+                            "helpKey": "Tenant API base URL for Identity Security Cloud."
                         },
                         {
                             "key": "clientId",
                             "label": "Personal Access Token ID",
                             "type": "text",
                             "required": true,
-                            "helpKey": "Enter the Client ID from your Personal Access Token. The token must have permissions to manage sources, identities, accounts, and forms"
+                            "helpKey": "Enter the Client ID from your Personal Access Token."
                         },
                         {
                             "key": "clientSecret",
                             "label": "Personal Access Token secret",
                             "type": "secret",
                             "required": true,
-                            "helpKey": "Enter the Client Secret from your Personal Access Token. This value is stored securely and should be rotated periodically"
+                            "helpKey": "Enter the Client Secret from your Personal Access Token."
                         }
-                    ]
+                    ],
+                    "docLinkLabel": "Connection settings reference",
+                    "docLink": "https://fernando-delosrios-sp.github.io/colab-saas-conn-sailpoint-identity-fusion/configuration/connection/"
                 }
             ]
         },
@@ -95,14 +102,14 @@
                 {
                     "type": "section",
                     "sectionTitle": "Scope",
-                    "sectionHelpMessage": "<strong>Define which identities are in scope.</strong><br><br>Limit processing using an <strong>Identity Scope Query</strong> (standard ISC search syntax). Toggle <strong>Include identities in the scope</strong> to establish a baseline for Match.",
+                    "sectionHelpMessage": "<strong>Define which identities are in scope.</strong><br><br>Limit processing using an <strong>Identity Scope Query</strong> (standard ISC search syntax). Toggle <strong>Include identities in the scope</strong> to establish a baseline population for Match alongside managed source accounts.<br><br>See also: <a href=\"https://fernando-delosrios-sp.github.io/colab-saas-conn-sailpoint-identity-fusion/use-guides/configuration/configuring-sources-and-scope/\">Configuring sources and scope</a>.",
                     "items": [
                         {
                             "key": "includeIdentities",
                             "label": "Include identities in the scope?",
                             "type": "toggle",
                             "required": false,
-                            "helpKey": "When enabled, existing identities are included alongside accounts from your configured sources. Turn this on if you want to define attributes from identity data or use identities as a baseline for detecting potential matches"
+                            "helpKey": "When enabled, existing identities are included alongside accounts from your configured sources."
                         },
                         {
                             "key": "identityScopeQuery",
@@ -111,14 +118,16 @@
                             "required": true,
                             "parentKey": "includeIdentities",
                             "parentValue": "true",
-                            "helpKey": "Filter which identities are included using a search query. Use * for all identities, or narrow results with filters like attributes.cloudLifecycleState:active or source.name:\"Workday\""
+                            "helpKey": "Filter which identities are included using a search query."
                         }
-                    ]
+                    ],
+                    "docLinkLabel": "Source settings reference",
+                    "docLink": "https://fernando-delosrios-sp.github.io/colab-saas-conn-sailpoint-identity-fusion/configuration/source/"
                 },
                 {
                     "type": "section",
                     "sectionTitle": "Sources",
-                    "sectionHelpMessage": "<strong>Select and configure authoritative account sources.</strong><br><br><ul><li><strong>Source type & behavior:</strong> Define role (Authoritative, Record, Orphan) and handling for unmatched non-identity accounts (disable, defer).</li><li><strong>Aggregation & correlation:</strong> Control timing (delays, retries), optimized aggregation, and correlation strategy (in-process or reverse).</li><li><strong>Filtering & limits:</strong> Process subsets via API/JMESPath filters and set batch capacities.</li></ul>",
+                    "sectionHelpMessage": "<strong>Select and configure authoritative account sources.</strong><br><br><strong>Source type and behavior:</strong> Define role (Authoritative, Records, Orphan) and handling for non-matched non-identity accounts (disable, defer).<br><br><strong>Aggregation and correlation:</strong> Control timing (delays, retries), optimized aggregation, and correlation strategy (in-process or reverse).<br><br><strong>Filtering and limits:</strong> Process subsets via API/JMESPath filters and set batch capacities.<br><br>See also: <a href=\"https://fernando-delosrios-sp.github.io/colab-saas-conn-sailpoint-identity-fusion/use-guides/configuration/configuring-sources-and-scope/\">Configuring sources and scope</a> · <a href=\"https://fernando-delosrios-sp.github.io/colab-saas-conn-sailpoint-identity-fusion/use-guides/configuration/source-types/\">Source types guide</a>.",
                     "items": [
                         {
                             "key": "sources",
@@ -142,7 +151,7 @@
                                             "label": "Source name",
                                             "type": "text",
                                             "required": true,
-                                            "helpKey": "Enter the exact name of the source as it appears in Identity Security Cloud (case-sensitive)"
+                                            "helpKey": "Enter the exact name of the source as it appears in Identity Security Cloud (case-sensitive)."
                                         },
                                         {
                                             "key": "enabled",
@@ -150,7 +159,7 @@
                                             "type": "toggle",
                                             "value": "true",
                                             "required": false,
-                                            "helpKey": "Turn off to temporarily exclude this source from processing without removing it"
+                                            "helpKey": "Turn off to temporarily exclude this source from processing without removing it."
                                         },
                                         {
                                             "key": "sourceType",
@@ -158,7 +167,7 @@
                                             "type": "radio",
                                             "required": true,
                                             "value": "authoritative",
-                                            "helpKey": "Choose how accounts from this source are handled. 'Authoritative accounts' creates new Fusion accounts for unmatched entries (default). 'Records' processes accounts for Map & Define but does not create Fusion accounts for unmatched ones. 'Orphan accounts' skips unmatched accounts entirely, with an option to disable them",
+                                            "helpKey": "Choose how accounts from this source are handled.",
                                             "options": [
                                                 {
                                                     "label": "Authoritative accounts",
@@ -175,6 +184,36 @@
                                             ]
                                         },
                                         {
+                                            "key": "internal",
+                                            "label": "Internal",
+                                            "type": "toggle",
+                                            "required": false,
+                                            "value": "false",
+                                            "parentKey": "sourceType",
+                                            "parentValue": "record",
+                                            "helpKey": "Enable to load accounts for this Record source from a matching packaged Records Customizer dump instead of Identity Security Cloud."
+                                        },
+                                        {
+                                            "key": "orphanProcessingMode",
+                                            "label": "Orphan processing mode",
+                                            "type": "radio",
+                                            "required": false,
+                                            "value": "assignment",
+                                            "parentKey": "sourceType",
+                                            "parentValue": "orphan",
+                                            "helpKey": "Assignment correlates uncorrelated accounts; Ownership assigns an owner identity to unowned machine accounts.",
+                                            "options": [
+                                                {
+                                                    "label": "Assignment",
+                                                    "value": "assignment"
+                                                },
+                                                {
+                                                    "label": "Ownership",
+                                                    "value": "ownership"
+                                                }
+                                            ]
+                                        },
+                                        {
                                             "key": "disableNonMatchingAccounts",
                                             "label": "Disable non-matching accounts",
                                             "type": "toggle",
@@ -182,17 +221,17 @@
                                             "value": "false",
                                             "parentKey": "sourceType",
                                             "parentValue": "orphan",
-                                            "helpKey": "Automatically disable orphan accounts that no longer match any identity after aggregation"
+                                            "helpKey": "Automatically disable orphan accounts that no longer match any identity after aggregation."
                                         },
                                         {
                                             "key": "deferredMatching",
-                                            "label": "Same-aggregation matching",
+                                            "label": "Deferred candidate matching",
                                             "type": "toggle",
                                             "required": false,
                                             "value": "true",
                                             "parentKey": "sourceType",
                                             "parentValue": "authoritative",
-                                            "helpKey": "After identity matching, also compare this account to other new unmatched accounts from the same source in this run. If the only strong match is one of those same-source peers, defer instead of creating another Fusion identity until a later run. Off: skip that check and use normal unmatched handling. Only peers from this source are considered; cross-source checks are never performed."
+                                            "helpKey": "Deferred candidate matching: after identity scoring, also compare this account to other provisional Fusion accounts from."
                                         },
                                         {
                                             "key": "includeRecordAccountsForMatching",
@@ -202,28 +241,32 @@
                                             "value": "true",
                                             "parentKey": "sourceType",
                                             "parentValue": "record",
-                                            "helpKey": "Enable when record accounts should be matched against Fusion identities. Disable to skip Match; Map & Define and unique attributes still run."
+                                            "helpKey": "Enable when record accounts should be matched against Fusion identities."
                                         },
                                         {
                                             "key": "accountFilter",
                                             "label": "Accounts API filter",
                                             "type": "text",
                                             "required": false,
-                                            "helpKey": "Server-side ISC account filter sent to the Accounts API (filters parameter). Use this to reduce records returned from ISC. Reference: https://developer.sailpoint.com/docs/api/v2025/list-accounts"
+                                            "parentKey": "internal",
+                                            "parentValue": "false",
+                                            "helpKey": "Server-side ISC account filter sent to the Accounts API (filters parameter)."
                                         },
                                         {
                                             "key": "accountJmespathFilter",
                                             "label": "Accounts JMESPath filter",
                                             "type": "text",
                                             "required": false,
-                                            "helpKey": "Client-side JMESPath expression applied after accounts are fetched (page-wise as { accounts: [...] }). The expression must return an array of account objects to keep. Reference: https://jmespath.org/"
+                                            "helpKey": "Client-side JMESPath filter applied to fetched account pages."
                                         },
                                         {
                                             "key": "accountLimit",
                                             "label": "Aggregation batch size",
                                             "type": "number",
                                             "required": false,
-                                            "helpKey": "Limit the number of accounts processed per run. Leave empty to process all accounts. Useful when loading large datasets for the first time"
+                                            "parentKey": "internal",
+                                            "parentValue": "false",
+                                            "helpKey": "Onboarding only: cap the managed accounts processed per run for a large, static set. Not for regular operation — the cumulative limit assumes accounts are not added or removed between runs."
                                         }
                                     ]
                                 },
@@ -236,7 +279,7 @@
                                             "type": "radio",
                                             "value": "none",
                                             "required": true,
-                                            "helpKey": "Choose when to pull the latest accounts from this source. 'Aggregate before processing' refreshes accounts first. 'Delayed aggregation' refreshes after processing completes. 'Do not aggregate' uses existing account data. Note: delimited file sources do not support aggregation",
+                                            "helpKey": "Choose when to pull the latest accounts from this source.",
                                             "options": [
                                                 {
                                                     "label": "Do not aggregate",
@@ -261,7 +304,7 @@
                                             "value": "10",
                                             "parentKey": "aggregationMode",
                                             "parentValue": "before",
-                                            "helpKey": "Maximum time to wait for this source's aggregation to finish when using Aggregate before processing. The connector checks task status every 30 seconds until completion or this timeout. Increase for very large sources. Default: 10 minutes"
+                                            "helpKey": "Maximum time to wait for this source's aggregation to finish when using Aggregate before processing."
                                         },
                                         {
                                             "key": "aggregationDelay",
@@ -272,7 +315,7 @@
                                             "value": "5",
                                             "parentKey": "aggregationMode",
                                             "parentValue": "delayed",
-                                            "helpKey": "How many minutes to wait after processing completes before refreshing accounts from this source"
+                                            "helpKey": "How many minutes to wait after processing completes before refreshing accounts from this source."
                                         },
                                         {
                                             "key": "optimizedAggregation",
@@ -282,7 +325,7 @@
                                             "required": false,
                                             "parentKey": "aggregationMode",
                                             "parentValue": "before",
-                                            "helpKey": "Only process accounts that have changed since the last run, improving performance. Disable this if you use reverse correlation, which requires all accounts to be reprocessed"
+                                            "helpKey": "Only process accounts that have changed since the last run, improving performance."
                                         },
                                         {
                                             "key": "optimizedAggregation",
@@ -292,7 +335,7 @@
                                             "required": false,
                                             "parentKey": "aggregationMode",
                                             "parentValue": "delayed",
-                                            "helpKey": "Only process accounts that have changed since the last run, improving performance. Disable this if you use reverse correlation, which requires all accounts to be reprocessed"
+                                            "helpKey": "Only process accounts that have changed since the last run, improving performance."
                                         }
                                     ]
                                 },
@@ -304,7 +347,7 @@
                                             "label": "Correlation mode",
                                             "type": "radio",
                                             "required": false,
-                                            "helpKey": "Choose how uncorrelated source accounts are linked to identities. 'Correlate missing accounts on aggregation' links them automatically during processing. 'Reverse correlation from managed source' creates/uses a dedicated identity attribute and correlation rule so ISC can match them. 'Do not correlate' leaves them unlinked",
+                                            "helpKey": "Choose how uncorrelated source accounts are linked to identities.",
                                             "options": [
                                                 {
                                                     "label": "Do not correlate",
@@ -327,7 +370,7 @@
                                             "required": true,
                                             "parentKey": "correlationMode",
                                             "parentValue": "reverse",
-                                            "helpKey": "Friendly display label for the reverse-correlation attribute shown in Identity Security Cloud"
+                                            "helpKey": "Friendly display label for the reverse-correlation attribute shown in Identity Security Cloud."
                                         },
                                         {
                                             "key": "correlationAttribute",
@@ -336,18 +379,20 @@
                                             "required": true,
                                             "parentKey": "correlationMode",
                                             "parentValue": "reverse",
-                                            "helpKey": "Internal name for the attribute used to link accounts via reverse correlation. This must be unique and cannot overlap mapped/defined attributes or existing source schema attributes"
+                                            "helpKey": "Internal name for the attribute used to link accounts via reverse correlation."
                                         }
                                     ]
                                 }
                             ]
                         }
-                    ]
+                    ],
+                    "docLinkLabel": "Source settings reference",
+                    "docLink": "https://fernando-delosrios-sp.github.io/colab-saas-conn-sailpoint-identity-fusion/configuration/source/"
                 },
                 {
                     "type": "section",
                     "sectionTitle": "Processing Control",
-                    "sectionHelpMessage": "<strong>Control account maintenance.</strong><br><br><ul><li><strong>History limits:</strong> Cap the number of audit history messages stored per account.</li><li><strong>Delete when empty:</strong> Remove the Fusion account if all its underlying source accounts are deleted.</li><li><strong>Skip missing targets:</strong> Ignore source accounts missing a mapped native identity attribute.</li></ul>",
+                    "sectionHelpMessage": "<strong>Control account maintenance.</strong><br><br><strong>History limits:</strong> Cap the number of audit history messages stored per account.<br><br><strong>Delete when empty:</strong> Remove the Fusion account if all its underlying source accounts are deleted.<br><br><strong>Skip missing targets:</strong> Ignore source accounts missing a mapped native identity attribute.<br><br><strong>Promote first found managed account:</strong> When enabled, set mainAccount to the first live managed account while the origin is not a current contributor, and clear mainAccount when the origin is a current contributor again.<br><br>See also: <a href=\"https://fernando-delosrios-sp.github.io/colab-saas-conn-sailpoint-identity-fusion/use-guides/configuration/configuring-sources-and-scope/\">Configuring sources and scope</a>.",
                     "items": [
                         {
                             "key": "maxHistoryMessages",
@@ -355,23 +400,40 @@
                             "type": "number",
                             "required": false,
                             "min": "1",
-                            "helpKey": "Number of processing history entries to keep per account. Older entries are removed automatically. Default: 10"
+                            "helpKey": "Number of processing history entries to keep per account."
                         },
                         {
                             "key": "deleteEmpty",
                             "label": "Delete accounts with no managed accounts left?",
                             "type": "toggle",
                             "required": false,
-                            "helpKey": "Automatically remove a Fusion account when all of its linked source accounts have been deleted. Useful for cleaning up after users leave the organization"
+                            "helpKey": "Automatically remove a Fusion account when all of its contributing accounts or identity are gone. Record source accounts do not contribute."
                         },
                         {
                             "key": "skipAccountsWithMissingId",
                             "label": "Skip accounts with missing ID?",
                             "type": "toggle",
                             "required": false,
-                            "helpKey": "Skip accounts that are missing a unique identity value. These accounts will be logged so you can review them later"
+                            "helpKey": "Skip accounts that are missing a unique identity value."
+                        },
+                        {
+                            "key": "promoteMainAccountWhenOriginMissing",
+                            "label": "Promote first found managed account to main account when origin account is missing",
+                            "type": "toggle",
+                            "required": false,
+                            "helpKey": "While enabled, set mainAccount to the first live managed account while the origin is not a current contributor, and clear mainAccount when the origin is a current contributor again."
+                        },
+                        {
+                            "key": "cascadeAggregationEnabled",
+                            "label": "Enable cascade aggregation for single account read",
+                            "type": "toggle",
+                            "value": "false",
+                            "required": false,
+                            "helpKey": "Aggregate managed sources before single account read."
                         }
-                    ]
+                    ],
+                    "docLinkLabel": "Source settings reference",
+                    "docLink": "https://fernando-delosrios-sp.github.io/colab-saas-conn-sailpoint-identity-fusion/configuration/source/"
                 }
             ]
         },
@@ -382,15 +444,23 @@
                 {
                     "type": "section",
                     "sectionTitle": "Attribute Mapping Definitions",
-                    "sectionHelpMessage": "<strong>Map and merge source attributes.</strong><br><br>Choose a <strong>Default attribute merge</strong> mode. Then configure per-attribute rules to target specific source fields, rename them on the Fusion account, and optionally override the merge strategy or pin specific sources.",
+                    "sectionHelpMessage": "<strong>Map and merge source attributes.</strong><br><br>Choose a <strong>Default attribute merge</strong> mode. Then configure per-attribute rules to target specific source fields, rename them on the Fusion account, and optionally override the merge strategy or pin specific sources.<br><br>See also: <a href=\"https://fernando-delosrios-sp.github.io/colab-saas-conn-sailpoint-identity-fusion/use-guides/configuration/mapping-attributes/\">Mapping attributes guide</a>.",
                     "items": [
                         {
                             "key": "attributeMerge",
                             "label": "Default attribute merge from multiple sources",
                             "type": "radio",
                             "required": true,
-                            "helpKey": "When multiple sources provide the same attribute, choose how to combine them. 'First found' uses the value from the highest-priority source. 'Keep a list' stores all values. 'Concatenate' joins values into a single text",
+                            "helpKey": "When multiple sources provide the same attribute, choose how to combine them.",
                             "options": [
+                                {
+                                    "label": "Main account",
+                                    "value": "mainAccount"
+                                },
+                                {
+                                    "label": "Origin account",
+                                    "value": "originAccount"
+                                },
                                 {
                                     "label": "First found",
                                     "value": "first"
@@ -426,14 +496,14 @@
                                             "label": "New attribute",
                                             "type": "text",
                                             "required": true,
-                                            "helpKey": "Name for this attribute on the Fusion account. This will appear in the account schema"
+                                            "helpKey": "Name for this attribute on the Fusion account."
                                         },
                                         {
                                             "key": "existingAttributes",
                                             "label": "Existing attributes",
                                             "type": "list",
                                             "required": true,
-                                            "helpKey": "Source attribute names to pull values from. Names must match the source account attributes exactly (case-sensitive)"
+                                            "helpKey": "Names to pull values from, tried in order. Explicit maps run in list order, so a later map can read an earlier new attribute, that prior mapped value wins over the same snapshot name, and a selective map does not use maps it did not request."
                                         }
                                     ]
                                 },
@@ -445,8 +515,16 @@
                                             "label": "Default attribute merge from multiple sources",
                                             "type": "radio",
                                             "required": true,
-                                            "helpKey": "Override the default merge strategy for this specific attribute. Choose 'Source name' to always prefer the value from a specific source",
+                                            "helpKey": "Override the default merge strategy for this specific attribute.",
                                             "options": [
+                                                {
+                                                    "label": "Main account",
+                                                    "value": "mainAccount"
+                                                },
+                                                {
+                                                    "label": "Origin account",
+                                                    "value": "originAccount"
+                                                },
                                                 {
                                                     "label": "First found",
                                                     "value": "first"
@@ -472,13 +550,15 @@
                                             "parentKey": "attributeMerge",
                                             "parentValue": "source",
                                             "required": true,
-                                            "helpKey": "Name of the source whose value should be used for this attribute when available. You can also use $originSource to dynamically use the current origin source name."
+                                            "helpKey": "Name of the source whose value should be used for this attribute when available."
                                         }
                                     ]
                                 }
                             ]
                         }
-                    ]
+                    ],
+                    "docLinkLabel": "Mapping settings reference",
+                    "docLink": "https://fernando-delosrios-sp.github.io/colab-saas-conn-sailpoint-identity-fusion/configuration/mapping/"
                 }
             ]
         },
@@ -489,7 +569,7 @@
                 {
                     "type": "section",
                     "sectionTitle": "Normal Attribute Definitions",
-                    "sectionHelpMessage": "<strong>Define dynamic computed attributes.</strong> Apache Velocity; optional per-definition refresh. Post-template options: case, character normalization, spaces, trim, max length.<br><br><strong>Context:</strong><br><ul><li>Mapped attributes as <code>$name</code></li><li><code>$identity</code></li><li><code>$accounts</code> — ordered by configured sources, then insertion order within each source; non-configured sources are appended</li><li><code>$account</code> — the origin snapshot (managed match, or identity-backed row when the origin is <code>Identities</code>). <code>$account</code> may differ from <code>$accounts[0]</code> because <code>$accounts</code> follows the configured source order, not the origin</li><li><code>$previous</code></li></ul><br><strong>Snapshot shape:</strong><br><ul><li>Each <code>$accounts[]</code> entry (and the per-source list in <code>$sources</code>) includes the source account attributes plus:<ul><li><code>source.id</code> / <code>source.name</code></li><li><code>schema.id</code> (native identity) / <code>schema.name</code> (display name)</li></ul></li><li>Identity-backed rows use <code>source.name = \"Identities\"</code> with no <code>source.id</code></li></ul><br><strong>Sources map:</strong><br><ul><li><code>$sources</code> is a Map keyed by source name — access values with dot access, e.g. <code>$sources.SourceName</code></li></ul><br><strong>Order:</strong><br><ul><li>Top to bottom; each result is available to the next</li></ul><br><strong>Helpers:</strong><br><ul><li><code>$Math</code></li><li><code>$Datefns</code> — <code>format</code>, <code>parse</code>, <code>parseISO</code>, <code>getYear</code>, <code>addDays</code>/<code>Months</code>/<code>Years</code>, <code>subDays</code>/<code>Months</code>/<code>Years</code>, <code>isBefore</code>, <code>isAfter</code>, <code>isEqual</code>, <code>differenceInDays</code>, <code>startOfDay</code>, <code>endOfDay</code>, <code>now</code>, <code>isValid</code></li><li><code>$Normalize</code> — <code>date</code>, <code>phone</code>, <code>name</code>, <code>fullName</code>, <code>ssn</code>, <code>address</code></li><li><code>$AddressParse</code> — <code>getCityState</code>, <code>getCityStateCode</code>, <code>parse</code></li><li><code>$JSON</code> — <code>stringify</code> / <code>parse</code> ( <code>parse</code> returns <code>undefined</code> for null/non-string/empty/invalid input; <code>stringify</code> returns empty string on failure)</li></ul>",
+                    "sectionHelpMessage": "<strong>Define dynamic computed attributes.</strong> Apache Velocity; optional Always recalculate. Post-template options: case, character normalization, spaces, trim, max length.<br><br>Definitions run top to bottom — each result is available to the next. See the Velocity context reference for <code>$accounts</code>, <code>$identity</code>, <code>$previous</code>, and helper functions.<br><br>See also: <a href=\"https://fernando-delosrios-sp.github.io/colab-saas-conn-sailpoint-identity-fusion/use-guides/configuration/defining-attributes/\">Defining attributes guide</a> · <a href=\"https://fernando-delosrios-sp.github.io/colab-saas-conn-sailpoint-identity-fusion/reference/velocity-context/\">Velocity context reference</a>.",
                     "items": [
                         {
                             "key": "normalAttributeDefinitions",
@@ -503,7 +583,7 @@
                             "copyButton": true,
                             "buttonLabel": "New Normal Attribute Definition",
                             "type": "cardList",
-                            "helpKey": "Define attributes whose values are defined from templates using mapped account data",
+                            "helpKey": "Define attributes whose values are defined from templates using mapped account data.",
                             "subMenus": [
                                 {
                                     "label": "Attribute Definition",
@@ -513,20 +593,28 @@
                                             "label": "Attribute Name",
                                             "type": "text",
                                             "required": true,
-                                            "helpKey": "Name for this defined attribute on the Fusion account"
+                                            "helpKey": "Name for this defined attribute on the Fusion account."
                                         },
                                         {
                                             "key": "expression",
                                             "label": "Apache Velocity expression",
                                             "type": "textarea",
                                             "required": true,
-                                            "helpKey": "Velocity template that defines the attribute value. Reference any mapped attribute by name (e.g. $firstname, $lastname, $email). $account is the origin snapshot (managed match, or identity-backed row when the origin is Identities). $accounts[0] is the first snapshot in the ordered list and may differ from $account because $accounts follows the configured source order, not the origin. Managed account snapshots in $accounts / $sources / $account include source (id, name) and schema (id = native identity, name = display); identity-backed $account rows use source.name = Identities (no source.id). Available helpers: $Math, $Datefns, $Normalize, $AddressParse, $JSON (see the section help for the full method list). Example: #set($i=$firstname.substring(0, 1))$i$lastname produces 'jsmith' from 'John Smith'"
+                                            "helpKey": "Velocity template that defines the attribute value."
+                                        },
+                                        {
+                                            "key": "static",
+                                            "label": "Static",
+                                            "type": "toggle",
+                                            "helpKey": "When enabled, the attribute is evaluated only when it has no value."
                                         },
                                         {
                                             "key": "refresh",
-                                            "label": "Refresh on each aggregation?",
+                                            "label": "Always recalculate?",
+                                            "parentKey": "static",
+                                            "parentValue": "false",
                                             "type": "toggle",
-                                            "helpKey": "When enabled, the value is recalculated on every run. When disabled, the value is only set once"
+                                            "helpKey": "When enabled, the expression runs every aggregation even if managed source data is unchanged. When disabled, existing values are kept unless source data changed, the account is reset, or force attribute refresh is on."
                                         }
                                     ]
                                 },
@@ -538,7 +626,7 @@
                                             "label": "Case selection",
                                             "type": "select",
                                             "required": true,
-                                            "helpKey": "Convert the defined value to a specific letter case",
+                                            "helpKey": "Convert the defined value to a specific letter case.",
                                             "options": [
                                                 {
                                                     "label": "Do not change",
@@ -562,19 +650,19 @@
                                             "key": "normalize",
                                             "label": "Normalize special characters?",
                                             "type": "toggle",
-                                            "helpKey": "Replace accented and special characters with their plain equivalents (e.g. e instead of e with acute)"
+                                            "helpKey": "Replace accented characters with plain ASCII equivalents."
                                         },
                                         {
                                             "key": "spaces",
                                             "label": "Remove spaces?",
                                             "type": "toggle",
-                                            "helpKey": "Remove all spaces from the defined value"
+                                            "helpKey": "Remove all spaces from the defined value."
                                         },
                                         {
                                             "key": "trim",
                                             "label": "Trim leading and trailing spaces?",
                                             "type": "toggle",
-                                            "helpKey": "Remove extra spaces at the beginning and end of the defined value"
+                                            "helpKey": "Remove leading and trailing whitespace from the defined value, including spaces, tabs, newlines, and carriage returns."
                                         },
                                         {
                                             "key": "maxLength",
@@ -582,26 +670,28 @@
                                             "type": "number",
                                             "required": false,
                                             "min": "1",
-                                            "helpKey": "Limit the defined value to this many characters. Leave empty for no limit"
+                                            "helpKey": "Limit the defined value to this many characters."
                                         }
                                     ]
                                 }
                             ]
                         }
-                    ]
+                    ],
+                    "docLinkLabel": "Normal attribute definitions reference",
+                    "docLink": "https://fernando-delosrios-sp.github.io/colab-saas-conn-sailpoint-identity-fusion/configuration/definition/#normal-attribute-definitions"
                 },
                 {
                     "type": "section",
                     "sectionTitle": "Unique Attribute Definitions",
-                    "sectionHelpMessage": "<strong>Define persistent unique attributes</strong> (e.g. identifiers). Values stay until account <strong>reset</strong> (e.g. disable/re-enable). Runs <strong>after</strong> normal definitions on refresh — same Velocity context plus outputs from normal definitions that run first; list order applies within unique definitions too.<br><br><strong>Unique variables:</strong> <code>$counter</code> — collision mode renders the empty string on the first try and a padded suffix on subsequent attempts (padding per <strong>Minimum counter digits</strong>), retries capped by <strong>Maximum attempts</strong>; auto-appended if missing and no <code>$UUID</code> — but the auto-append is <strong>skipped</strong> when the expression contains Velocity directives (<code>#if</code>, <code>#set</code>, <code>#else</code>, <code>#end</code>, etc.) because appending after <code>#end</code> would break parsing; in that case include <code>$counter</code> explicitly. <code>$UUID</code>: a fresh v4 is generated per attempt when the expression references it. <code>$isUnique(value)</code>: a helper injected into unique expressions that returns true when the value (after applying the same case / trim / spaces / normalize / maxLength transforms the definition would apply) is not already registered as in use — useful for choosing between candidate formats before the connector falls back to automatic <code>$counter</code> disambiguation.<br><br><strong>Use incremental counter?</strong>: when on, the counter is persistent (survives across aggregations) and always increments; the first number comes from <strong>Counter start value</strong> (default 1). When off (default), the connector uses collision-based disambiguation described above.<br><br><strong>Sub-modes of Unique:</strong> include <code>$UUID</code> in the expression for UUID generation (the expression is required); toggle <strong>Use incremental counter?</strong> for sequential IDs.<br><br><strong>Helpers:</strong> <code>$Normalize</code> (<code>date</code>, <code>phone</code>, <code>name</code>, <code>fullName</code>, <code>ssn</code>, <code>address</code>) — <code>$Normalize.date(date, ambiguousPriority?)</code> accepts an optional priority string like <code>\"MM-dd-yyyy,dd-MM-yyyy\"</code> for ambiguous dates; <code>$Normalize.phone(phone, defaultCountry?)</code> accepts an optional default country code (e.g. <code>\"GB\"</code>) used when the input lacks an international prefix. <code>$AddressParse</code> (<code>getCityState</code>, <code>getCityStateCode</code>, <code>parse</code>). Bad inputs render empty. <code>$Math</code> / <code>$Datefns</code> / <code>$JSON</code> (<code>stringify</code>, <code>parse</code>) — see <strong>Normal Attribute Definitions</strong>.<br><br><strong>Reuse:</strong> existing values are reused unless this run refreshes the account, the account resets, or a unique value is empty (retry).",
+                    "sectionHelpMessage": "<strong>Define persistent unique attributes</strong> (e.g. identifiers). Values stay until account <strong>reset</strong> (disable/re-enable). Runs <strong>after</strong> normal definitions on refresh.<br><br>Supports <code>$counter</code>, <code>$UUID</code>, and <code>$isUnique()</code>. Use incremental counter mode for sequential IDs; otherwise the connector uses collision-based disambiguation with padding per <strong>Minimum counter digits</strong>.<br><br>See also: <a href=\"https://fernando-delosrios-sp.github.io/colab-saas-conn-sailpoint-identity-fusion/use-guides/configuration/defining-attributes/\">Defining attributes guide</a> · <a href=\"https://fernando-delosrios-sp.github.io/colab-saas-conn-sailpoint-identity-fusion/reference/velocity-context/\">Velocity context reference</a>.",
                     "items": [
                         {
                             "key": "maxAttempts",
-                            "label": "Maximum attempts for unique definition",
+                            "label": "Maximum attempts for unique definition disambiguation",
                             "type": "number",
                             "required": false,
                             "min": "1",
-                            "helpKey": "Maximum number of tries to find a value that is not already taken. Increase if you have a very large number of existing accounts. Default: 20"
+                            "helpKey": "Maximum retries for collision-based disambiguation when a generated unique value is already registered. Does not apply to incremental counter generation."
                         },
                         {
                             "key": "uniqueAttributeDefinitions",
@@ -615,7 +705,7 @@
                             "copyButton": true,
                             "buttonLabel": "New Unique Attribute Definition",
                             "type": "cardList",
-                            "helpKey": "Define attributes that must have a unique value across all accounts, such as usernames or employee IDs",
+                            "helpKey": "Define attributes that must have a unique value across all accounts, such as usernames or employee IDs.",
                             "subMenus": [
                                 {
                                     "label": "Attribute Definition",
@@ -625,27 +715,27 @@
                                             "label": "Attribute Name",
                                             "type": "text",
                                             "required": true,
-                                            "helpKey": "Name for this unique attribute on the Fusion account"
+                                            "helpKey": "Name for this unique attribute on the Fusion account."
                                         },
                                         {
                                             "key": "expression",
                                             "label": "Apache Velocity expression",
                                             "type": "textarea",
                                             "required": true,
-                                            "helpKey": "Velocity template that defines the unique value (required). Use $counter for an automatic number suffix (e.g. jsmith1, jsmith2) — in collision mode $counter renders empty on the first try and as a zero-padded suffix on subsequent attempts (see Minimum counter digits); include $counter explicitly when your expression uses Velocity directives (#if, #set, #end) because the auto-append is skipped in that case. Use $UUID for a fresh v4 random unique ID (include $UUID in the expression for UUID generation). Use $isUnique(value) inside the expression to test whether a candidate value (after this definition's output transforms) is currently free — pick between candidate formats before falling back to $counter. Managed snapshots expose source (id, name) and schema (id, name) on $account / $accounts. Example: #set($i=$firstname.substring(0, 1))$i$lastname$counter"
+                                            "helpKey": "Velocity template that defines the unique value (required)."
                                         },
                                         {
                                             "key": "digits",
                                             "label": "Minimum counter digits ($counter)",
                                             "type": "number",
                                             "required": true,
-                                            "helpKey": "Minimum number of digits for the counter, padded with leading zeros. For example, 3 digits produces 001, 002, etc."
+                                            "helpKey": "Minimum number of digits for the counter, padded with leading zeros."
                                         },
                                         {
                                             "key": "useIncrementalCounter",
                                             "label": "Use incremental counter?",
                                             "type": "toggle",
-                                            "helpKey": "Always assign the next number in sequence instead of only adding a number when there is a conflict. Useful for defining sequential IDs like employee numbers"
+                                            "helpKey": "Always assign the next number in sequence instead of only adding a number when there is a conflict."
                                         },
                                         {
                                             "key": "counterStart",
@@ -654,7 +744,15 @@
                                             "parentKey": "useIncrementalCounter",
                                             "parentValue": "true",
                                             "required": true,
-                                            "helpKey": "The first number the counter will use. For example, set to 1000 to start numbering from 1000"
+                                            "helpKey": "The first number the counter will use."
+                                        },
+                                        {
+                                            "key": "counterPerBase",
+                                            "label": "Per base value counter?",
+                                            "type": "toggle",
+                                            "parentKey": "useIncrementalCounter",
+                                            "parentValue": "true",
+                                            "helpKey": "Default is off and applies only when the incremental counter is already on."
                                         }
                                     ]
                                 },
@@ -666,7 +764,7 @@
                                             "label": "Case selection",
                                             "type": "select",
                                             "required": true,
-                                            "helpKey": "Convert the defined value to a specific letter case",
+                                            "helpKey": "Convert the defined value to a specific letter case.",
                                             "options": [
                                                 {
                                                     "label": "Do not change",
@@ -690,19 +788,19 @@
                                             "key": "normalize",
                                             "label": "Normalize special characters?",
                                             "type": "toggle",
-                                            "helpKey": "Replace accented and special characters with their plain equivalents (e.g. e instead of e with acute)"
+                                            "helpKey": "Replace accented characters with plain ASCII equivalents."
                                         },
                                         {
                                             "key": "spaces",
                                             "label": "Remove spaces?",
                                             "type": "toggle",
-                                            "helpKey": "Remove all spaces from the defined value"
+                                            "helpKey": "Remove all spaces from the defined value."
                                         },
                                         {
                                             "key": "trim",
                                             "label": "Trim leading and trailing spaces?",
                                             "type": "toggle",
-                                            "helpKey": "Remove extra spaces at the beginning and end of the defined value"
+                                            "helpKey": "Remove leading and trailing whitespace from the defined value, including spaces, tabs, newlines, and carriage returns."
                                         },
                                         {
                                             "key": "maxLength",
@@ -710,13 +808,15 @@
                                             "type": "number",
                                             "required": false,
                                             "min": "1",
-                                            "helpKey": "Limit the defined value to this many characters. Leave empty for no limit"
+                                            "helpKey": "Limit the defined value to this many characters."
                                         }
                                     ]
                                 }
                             ]
                         }
-                    ]
+                    ],
+                    "docLinkLabel": "Unique attribute definitions reference",
+                    "docLink": "https://fernando-delosrios-sp.github.io/colab-saas-conn-sailpoint-identity-fusion/configuration/definition/#unique-attribute-definitions"
                 }
             ]
         },
@@ -727,27 +827,50 @@
                 {
                     "type": "section",
                     "sectionTitle": "Matching Settings",
-                    "sectionHelpMessage": "<strong>Configure similarity-based match detection.</strong><br><br>Evaluate matches using <strong>Fusion attribute matches</strong> to calculate a <strong>Combined match score</strong>.<br><ul><li><strong>Algorithms:</strong> Text, phonetic, and intelligent gap comparisons.</li><li><strong>Thresholds & weights:</strong> Set minimum scores for individual rules and the overall match. Pass thresholds double as blend weights.</li><li><strong>Strictness:</strong> Enforce mandatory rules or optionally assign to the matched identity without manual review when scores are an exact attribute match (every real rule scored 100 with none skipped).</li></ul>",
+                    "sectionHelpMessage": "<strong>Configure similarity-based match detection.</strong><br><br>Evaluate matches using <strong>Fusion attribute matches</strong> to calculate a <strong>Combined match score</strong>.<br><br><strong>Algorithms:</strong> Text, phonetic, and intelligent gap comparisons.<br><br><strong>Thresholds and weights:</strong> Set minimum scores for individual rules and the overall match. Pass thresholds double as blend weights.<br><br><strong>Automatic merge:</strong> Optionally bypass manual review when the combined score meets your automatic merge threshold.<br><br>See also: <a href=\"https://fernando-delosrios-sp.github.io/colab-saas-conn-sailpoint-identity-fusion/use-guides/configuration/matching-identities/\">Matching identities guide</a> · <a href=\"https://fernando-delosrios-sp.github.io/colab-saas-conn-sailpoint-identity-fusion/use-guides/configuration/tuning-matching-algorithms/\">Tuning matching algorithms</a>.",
                     "items": [
                         {
-                            "key": "fusionAverageScore",
-                            "label": "Minimum combined match score [0-100]",
-                            "type": "number",
-                            "required": true,
-                            "helpKey": "Minimum weighted combined similarity (0-100) required for a potential match. Mandatory rules must still meet their own minimums."
-                        },
-                        {
-                            "key": "fusionMergingExactMatch",
-                            "label": "Automatically assign on exact match?",
+                            "key": "fusionEnableManualReview",
+                            "label": "Enable manual review",
                             "type": "toggle",
                             "required": false,
-                            "helpKey": "When every configured attribute rule scores 100 and none were skipped (exact attribute match), assign the managed account to that identity without a review form. Merge and correlation behave like a link-to-existing review, but the fusion account receives the Auto status entitlement only (not Authorized). Only enable when you are confident your matching rules produce accurate results."
+                            "value": "true",
+                            "helpKey": "When enabled, potential matches below the automatic merge threshold may enter manual review when reviewers are configured."
+                        },
+                        {
+                            "key": "fusionManualReviewScore",
+                            "label": "Manual review match score [0-100]",
+                            "type": "number",
+                            "required": true,
+                            "parentKey": "fusionEnableManualReview",
+                            "parentValue": "true",
+                            "helpKey": "Minimum weighted combined similarity (0-100) required for a potential match."
+                        },
+                        {
+                            "key": "fusionEnableAutoMerge",
+                            "label": "Enable automatic merge",
+                            "type": "toggle",
+                            "required": false,
+                            "parentKey": "fusionEnableManualReview",
+                            "parentValue": "true",
+                            "helpKey": "When enabled, merge the managed account into the matched Fusion identity without a review form if the combined score mee."
+                        },
+                        {
+                            "key": "fusionAutoMergeScore",
+                            "label": "Automatic merge match score [0-100]",
+                            "type": "number",
+                            "required": true,
+                            "parentKey": "fusionEnableAutoMerge",
+                            "parentValue": "true",
+                            "helpKey": "Matches with a combined score equal to or higher than this threshold will be automatically merged."
                         },
                         {
                             "key": "matchingConfigs",
                             "label": "Fusion attribute matches",
                             "titleKey": "attribute",
                             "subtitleKey": "algorithm",
+                            "parentKey": "fusionEnableManualReview",
+                            "parentValue": "true",
                             "dragNDropEnabled": true,
                             "deleteButton": true,
                             "editButton": true,
@@ -764,14 +887,14 @@
                                             "label": "Attribute",
                                             "type": "text",
                                             "required": true,
-                                            "helpKey": "The identity attribute to compare when looking for matches (e.g. firstname, lastname, email)"
+                                            "helpKey": "Account attribute to compare when looking for matches."
                                         },
                                         {
                                             "key": "algorithm",
                                             "label": "Matching algorithm",
                                             "type": "select",
                                             "required": true,
-                                            "helpKey": "Algorithm used to compare values. 'Enhanced Name Matcher' excels at strict formatting and accents. 'Jaro-Winkler' is highly tolerant of typographical errors. 'LIG3' balances gaps, missing fragments, and character variations. 'Dice' is forgiving of total word reordering. 'Double Metaphone' captures English phonetic similarity. 'Custom Algorithm (Velocity)' runs your Velocity template once per comparison; it must output a numeric score from 0 to 100",
+                                            "helpKey": "Algorithm used to compare values.",
                                             "options": [
                                                 {
                                                     "label": "Enhanced Name Matcher",
@@ -804,6 +927,10 @@
                                                     "docLinkLabel": "Evaluates strings based on their English pronunciation"
                                                 },
                                                 {
+                                                    "label": "Binary",
+                                                    "value": "binary"
+                                                },
+                                                {
                                                     "label": "Custom Algorithm (Velocity)",
                                                     "value": "custom"
                                                 }
@@ -816,76 +943,156 @@
                                             "required": true,
                                             "parentKey": "algorithm",
                                             "parentValue": "custom",
-                                            "helpKey": "Apache Velocity template evaluated for each account/identity pair. Context: $accountValue (managed account attribute), $candidateValue (fusion identity attribute), $attribute (this rule's attribute name). Output must be a number from 0 to 100 (similarity score). Same Velocity helpers as attribute definitions ($Math, $Normalize, etc.). Keep expressions efficient; this runs in the hot matching loop."
+                                            "helpKey": "Apache Velocity template evaluated for each account/identity pair."
                                         },
                                         {
                                             "key": "fusionScore",
                                             "label": "Similarity threshold & weight [0-100]",
                                             "type": "number",
                                             "required": true,
-                                            "helpKey": "One setting, two roles: (1) minimum similarity (0-100) the rule must meet to pass, and (2) blend weight in the combined score—higher means stricter and more influence. Use 0 only for minimal weight; it is treated as weight 1 in the blend."
+                                            "helpKey": "Minimum similarity and blend weight for this rule (0-100)."
                                         },
                                         {
                                             "key": "mandatory",
                                             "label": "Mandatory match",
                                             "type": "toggle",
                                             "required": false,
-                                            "helpKey": "When enabled, this rule must meet its minimum similarity for a potential match. Mandatory rules are always evaluated even when a value is missing (Skip match if missing does not apply), so absent data can fail the rule. Passing mandatory rules contribute to the weighted combined score like other rules."
+                                            "helpKey": "When enabled, this rule must meet its minimum similarity for a potential match."
                                         },
                                         {
                                             "key": "skipMatchIfMissing",
                                             "label": "Skip match if missing",
                                             "type": "toggle",
                                             "required": false,
-                                            "helpKey": "When enabled (default), this rule is skipped if either value is missing (null, undefined, or empty after trimming). When disabled, missing values are still compared and count toward the result."
+                                            "helpKey": "When enabled (default), this rule is skipped if either value is missing (null, undefined, or empty after trimming)."
+                                        },
+                                        {
+                                            "key": "skipMatchIfThresholdNotMet",
+                                            "label": "Skip match if threshold not met",
+                                            "type": "toggle",
+                                            "required": false,
+                                            "helpKey": "When enabled, this rule is excluded from the weighted combined match score if its computed similarity is below its minimum."
                                         }
                                     ]
                                 }
                             ]
                         }
-                    ]
+                    ],
+                    "docLinkLabel": "Matching settings reference",
+                    "docLink": "https://fernando-delosrios-sp.github.io/colab-saas-conn-sailpoint-identity-fusion/configuration/matching/"
                 },
                 {
                     "type": "section",
                     "sectionTitle": "Review Settings",
-                    "sectionHelpMessage": "<strong>Configure manual review for potential matches.</strong><br><br>Define <strong>Form attributes</strong> to display to reviewers and set candidate limits. Assign global reviewers to act as fail-safes and optionally email them processing reports after aggregation runs.",
+                    "sectionHelpMessage": "<strong>Configure manual review for potential matches.</strong><br><br>Define <strong>Form attributes</strong> to display to reviewers and set candidate limits. Assign global reviewers to act as fail-safes and optionally email them processing reports after each aggregation.<br><br>See also: <a href=\"https://fernando-delosrios-sp.github.io/colab-saas-conn-sailpoint-identity-fusion/use-guides/configuration/review-forms-and-reviewers/\">Review forms and reviewers</a>.",
                     "items": [
                         {
                             "key": "fusionFormAttributes",
                             "label": "List of Fusion account attributes to include in form",
                             "type": "list",
                             "required": false,
-                            "helpKey": "Account attributes displayed on the review form to help reviewers compare potential matches. For example: name, email, department"
+                            "helpKey": "Account attributes displayed on the review form to help reviewers compare potential matches."
                         },
                         {
                             "key": "fusionMaxCandidatesForForm",
                             "label": "Maximum candidates per review form",
                             "type": "number",
                             "required": false,
-                            "helpKey": "Maximum number of potential identity matches shown on each manual review form. If more identities qualify, only the highest-scoring candidates are included (combined match score, then stable tie-break). Valid range: 1–15. Default: 3"
+                            "min": "1",
+                            "max": "15",
+                            "helpKey": "Maximum number of potential identity matches shown on each manual review form."
                         },
                         {
                             "key": "fusionFormExpirationDays",
                             "label": "Manual review expiration days",
                             "type": "number",
                             "required": true,
-                            "helpKey": "Number of days a reviewer has to respond before the review form expires. Default: 7"
+                            "helpKey": "Number of days a reviewer has to respond before the review form expires."
                         },
                         {
                             "key": "fusionOwnerIsGlobalReviewer",
                             "label": "Owners are global reviewers?",
                             "type": "toggle",
                             "required": false,
-                            "helpKey": "Always add the source owner and any member of the source's assigned governance group as reviewers on every review form, ensuring someone is always assigned to review potential matches"
+                            "helpKey": "Always add the source owner and any member of the source's assigned governance group as reviewers on every review form,."
                         },
                         {
                             "key": "fusionReportOnAggregation",
                             "label": "Send report to owner on aggregation?",
                             "type": "toggle",
                             "required": false,
-                            "helpKey": "Send a summary report to the source owner after each run, including potential matches, processing outcomes, and source-type breakdown metrics"
+                            "helpKey": "Send a summary report to the source owner after each run, including potential matches, processing outcomes, and source-t."
+                        },
+                        {
+                            "key": "enableLocalization",
+                            "label": "Enable localized user communications?",
+                            "type": "toggle",
+                            "required": false,
+                            "helpKey": "Localize emails, aggregation reports, and Fusion review forms."
+                        },
+                        {
+                            "key": "defaultLanguage",
+                            "label": "Default Language",
+                            "type": "select",
+                            "required": false,
+                            "parentKey": "enableLocalization",
+                            "parentValue": "true",
+                            "helpKey": "Fallback language when a reviewer has no language attribute. English is the default.",
+                            "options": [
+                                {
+                                    "label": "English",
+                                    "value": "en"
+                                },
+                                {
+                                    "label": "Spanish",
+                                    "value": "es"
+                                },
+                                {
+                                    "label": "French",
+                                    "value": "fr"
+                                },
+                                {
+                                    "label": "German",
+                                    "value": "de"
+                                },
+                                {
+                                    "label": "Chinese",
+                                    "value": "zh"
+                                },
+                                {
+                                    "label": "Japanese",
+                                    "value": "ja"
+                                },
+                                {
+                                    "label": "Portuguese",
+                                    "value": "pt"
+                                },
+                                {
+                                    "label": "Italian",
+                                    "value": "it"
+                                },
+                                {
+                                    "label": "Russian",
+                                    "value": "ru"
+                                },
+                                {
+                                    "label": "Arabic",
+                                    "value": "ar"
+                                }
+                            ]
+                        },
+                        {
+                            "key": "identityLanguageAttribute",
+                            "label": "Identity Language Attribute",
+                            "type": "text",
+                            "required": false,
+                            "parentKey": "enableLocalization",
+                            "parentValue": "true",
+                            "helpKey": "Identity attribute containing the reviewer's preferred language."
                         }
-                    ]
+                    ],
+                    "docLinkLabel": "Matching settings reference",
+                    "docLink": "https://fernando-delosrios-sp.github.io/colab-saas-conn-sailpoint-identity-fusion/configuration/matching/"
                 }
             ]
         },
@@ -896,44 +1103,126 @@
                 {
                     "type": "section",
                     "sectionTitle": "Developer Settings",
-                    "sectionHelpMessage": "<strong>Advanced options for troubleshooting and performance.</strong><br><br><ul><li><strong>Reset & refresh:</strong> Rebuild all Fusion accounts from scratch or force recalculate all Normal-type attributes on every run.</li><li><strong>Batch limits:</strong> Optimize memory usage vs throughput during match detection.</li><li><strong>Misc:</strong> Prevent multiple runs overlapping or stream logs to monitoring services.</li></ul>",
+                    "sectionHelpMessage": "<strong>Advanced options for troubleshooting and performance tuning.</strong><br><br>Use these settings to safely recover from configuration changes (e.g. rebuilding accounts or forcing attribute recalculation) and manage memory consumption during match detection by adjusting batch sizes.<br><br>Installed connector version: <strong>2.2.0</strong>.<br><br>See also: <a href=\"https://fernando-delosrios-sp.github.io/colab-saas-conn-sailpoint-identity-fusion/use-guides/operation/\">Operation guides</a>.",
                     "items": [
                         {
-                            "key": "reset",
+                            "key": "resetAccounts",
                             "label": "Reset accounts?",
                             "type": "toggle",
                             "required": false,
-                            "helpKey": "Rebuild all Fusion accounts from scratch on the next run. Use with caution in production and remember to turn this off after it completes"
+                            "helpKey": "On the next aggregation only, clear all Fusion account data and emit zero accounts (rebuild from scratch on the followin."
+                        },
+                        {
+                            "key": "resetForms",
+                            "label": "Reset forms?",
+                            "type": "toggle",
+                            "required": false,
+                            "helpKey": "On the next aggregation only, close in-flight Fusion reviews: delete matching Fusion review form definitions and cancel leftover open instances."
                         },
                         {
                             "key": "forceAttributeRefresh",
                             "label": "Force attribute refresh on next aggregation?",
                             "type": "toggle",
                             "required": false,
-                            "helpKey": "On the next aggregation run only, recalculate all computed Normal-type attributes even if no changes were detected. After that run completes, this option is automatically turned off. This may increase processing time but ensures values stay up to date when you need a one-time refresh"
+                            "helpKey": "On the next aggregation only, recalculate all computed Normal-type attributes even if no changes were detected."
                         },
                         {
                             "key": "concurrencyCheckEnabled",
                             "label": "Enable concurrency check?",
                             "type": "toggle",
                             "required": false,
-                            "helpKey": "Prevent multiple aggregations from running at the same time, which could cause conflicts. Recommended to keep enabled"
+                            "helpKey": "Safeguard against data conflicts if multiple aggregations overlap."
+                        },
+                        {
+                            "key": "skipDuplicateFusionAccounts",
+                            "label": "Skip Fusion accounts with duplicate names?",
+                            "type": "toggle",
+                            "required": false,
+                            "helpKey": "Keep the first Fusion account for an identity and skip later accounts with duplicate names."
+                        },
+                        {
+                            "key": "managedAccountsBatchSize",
+                            "label": "Managed accounts batch size",
+                            "type": "number",
+                            "required": false,
+                            "helpKey": "Number of uncorrelated managed accounts processed in each match detection batch."
+                        },
+                        {
+                            "key": "scoringMaxConcurrency",
+                            "label": "Scoring concurrency limit",
+                            "type": "number",
+                            "required": false,
+                            "helpKey": "Maximum concurrent identity-comparison scoring operations during managed-account analysis."
+                        }
+                    ],
+                    "docLinkLabel": "Advanced settings reference",
+                    "docLink": "https://fernando-delosrios-sp.github.io/colab-saas-conn-sailpoint-identity-fusion/configuration/advanced/"
+                },
+                {
+                    "type": "section",
+                    "sectionTitle": "External Settings",
+                    "sectionHelpMessage": "<strong>Configure external infrastructure for proxy processing, logging, and recording.</strong><br><br>Enable external processing to reveal a shared target URL and password, then choose sub-options for proxy mode, scenario recording, and external logging. When proxy mode is off, external logging sends HTTP POST to the target URL from ISC. When proxy mode is on, the proxy server writes logs to disk.<br><br>See also: <a href=\"https://fernando-delosrios-sp.github.io/colab-saas-conn-sailpoint-identity-fusion/reference/proxy-mode/\">Proxy mode reference</a> · <a href=\"https://fernando-delosrios-sp.github.io/colab-saas-conn-sailpoint-identity-fusion/reference/scenario-recording/\">Scenario recording reference</a>.",
+                    "items": [
+                        {
+                            "key": "externalProcessingEnabled",
+                            "label": "Enable external processing?",
+                            "type": "toggle",
+                            "required": false,
+                            "helpKey": "Gateway toggle for external infrastructure."
+                        },
+                        {
+                            "key": "externalTargetUrl",
+                            "label": "Server URL",
+                            "type": "url",
+                            "required": false,
+                            "parentKey": "externalProcessingEnabled",
+                            "parentValue": "true",
+                            "helpKey": "Shared external target — proxy endpoint when proxy mode is on, log HTTP endpoint when proxy mode is off."
+                        },
+                        {
+                            "key": "externalProxyEnabled",
+                            "label": "Enable proxy mode?",
+                            "type": "toggle",
+                            "required": false,
+                            "parentKey": "externalProcessingEnabled",
+                            "parentValue": "true",
+                            "helpKey": "Delegate operation processing to the external target."
+                        },
+                        {
+                            "key": "externalTargetPassword",
+                            "label": "Password",
+                            "type": "secret",
+                            "required": true,
+                            "parentKey": "externalProxyEnabled",
+                            "parentValue": "true",
+                            "helpKey": "Required when proxy mode is on. Must match PROXY_PASSWORD on the proxy server host."
+                        },
+                        {
+                            "key": "externalRecordingEnabled",
+                            "label": "Enable chain recording?",
+                            "type": "toggle",
+                            "required": false,
+                            "parentKey": "externalProxyEnabled",
+                            "parentValue": "true",
+                            "helpKey": "Record API call chains on the proxy server for replay testing."
+                        },
+                        {
+                            "key": "recordingName",
+                            "label": "Recording chain name",
+                            "type": "text",
+                            "required": false,
+                            "parentKey": "externalRecordingEnabled",
+                            "parentValue": "true",
+                            "helpKey": "Name for the recording chain directory."
                         },
                         {
                             "key": "externalLoggingEnabled",
                             "label": "Enable external logging?",
                             "type": "toggle",
                             "required": false,
-                            "helpKey": "Send connector logs to an external service (e.g. Splunk) for centralized monitoring and troubleshooting"
-                        },
-                        {
-                            "key": "externalLoggingUrl",
-                            "label": "External logging URL",
-                            "type": "url",
-                            "required": false,
-                            "parentKey": "externalLoggingEnabled",
+                            "parentKey": "externalProcessingEnabled",
                             "parentValue": "true",
-                            "helpKey": "The URL where logs should be sent (e.g. your Splunk or logging service endpoint)"
+                            "helpKey": "Stream connector logs to external infrastructure."
                         },
                         {
                             "key": "externalLoggingLevel",
@@ -942,7 +1231,7 @@
                             "required": false,
                             "parentKey": "externalLoggingEnabled",
                             "parentValue": "true",
-                            "helpKey": "Choose the detail level for external logs. 'Error' sends only critical issues. 'Debug' sends everything, which is useful for troubleshooting but produces more data",
+                            "helpKey": "Minimum log level for external logging delivery.",
                             "options": [
                                 {
                                     "label": "Error",
@@ -961,34 +1250,56 @@
                                     "value": "debug"
                                 }
                             ]
-                        },
-                        {
-                            "key": "managedAccountsBatchSize",
-                            "label": "Managed accounts batch size",
-                            "type": "number",
-                            "required": false,
-                            "helpKey": "Number of uncorrelated managed accounts processed in each match detection batch. Lower values reduce peak memory usage and may improve stability in constrained environments; higher values can improve throughput at the cost of more memory. Typical tuning range: 25-100. Default: 50"
                         }
-                    ]
+                    ],
+                    "docLinkLabel": "Advanced settings reference",
+                    "docLink": "https://fernando-delosrios-sp.github.io/colab-saas-conn-sailpoint-identity-fusion/configuration/advanced/"
+                },
+                {
+                    "type": "section",
+                    "sectionTitle": "Log Settings",
+                    "items": [
+                        {
+                            "key": "logLevel",
+                            "label": "Log level",
+                            "type": "radio",
+                            "required": false,
+                            "helpKey": "Minimum severity written to the platform log. Messages below it are skipped before they are built; default Info.",
+                            "options": [
+                                {
+                                    "label": "Error",
+                                    "value": "error"
+                                },
+                                {
+                                    "label": "Warn",
+                                    "value": "warn"
+                                },
+                                {
+                                    "label": "Info",
+                                    "value": "info"
+                                },
+                                {
+                                    "label": "Debug",
+                                    "value": "debug"
+                                }
+                            ]
+                        }
+                    ],
+                    "sectionHelpMessage": "<strong>Choose how much the connector writes to the platform log.</strong><br><br><strong>Log level</strong> is the minimum severity written to the ISC host log. Messages below it are skipped before they are built. Options are Error, Warn, Info, and Debug; the default is Info. This is separate from <strong>External logging level</strong>, which controls delivery to an external log target.<br><br>See also: <a href=\"https://fernando-delosrios-sp.github.io/colab-saas-conn-sailpoint-identity-fusion/use-guides/operation/monitor-aggregation-progress/\">Monitor aggregation progress</a>.",
+                    "docLinkLabel": "Advanced settings reference",
+                    "docLink": "https://fernando-delosrios-sp.github.io/colab-saas-conn-sailpoint-identity-fusion/configuration/advanced/"
                 },
                 {
                     "type": "section",
                     "sectionTitle": "Advanced Connection Settings",
-                    "sectionHelpMessage": "<strong>Fine-tune API and queue behavior.</strong><br><br><ul><li><strong>Provisioning timeout:</strong> Max wait for operations (default: 300s).</li><li><strong>Queue:</strong> Enable rate limiting and concurrency control.</li><li><strong>Retry:</strong> Auto-retry failed requests (recommended).</li><li><strong>Processing wait time:</strong> Keep-alive interval for long operations.</li><li><strong>Batching:</strong> Group requests for efficiency.</li></ul>",
+                    "sectionHelpMessage": "<strong>Fine-tune API limits and execution resilience.</strong><br><br>Adjust these parameters to prevent the connector from being rate-limited by Identity Security Cloud, ensure long-running operations complete without timing out, and optimize throughput by adjusting request concurrency and batching sizes.<br><br>See also: <a href=\"https://fernando-delosrios-sp.github.io/colab-saas-conn-sailpoint-identity-fusion/use-guides/operation/tune-api-performance/\">Tune API performance guide</a>.",
                     "items": [
                         {
                             "key": "provisioningTimeout",
                             "label": "Provisioning timeout (seconds)",
                             "type": "number",
                             "required": true,
-                            "helpKey": "Maximum time (in seconds) to wait for a provisioning operation to complete. Increase this if you experience timeouts with large batches. Default: 300"
-                        },
-                        {
-                            "key": "enableQueue",
-                            "label": "Enable queue?",
-                            "type": "toggle",
-                            "required": false,
-                            "helpKey": "Manage the flow of API requests to avoid overloading the server. Controls how many requests run at once and how fast they are sent"
+                            "helpKey": "Maximum time (in seconds) to wait for a provisioning operation to complete."
                         },
                         {
                             "key": "maxConcurrentRequests",
@@ -996,10 +1307,17 @@
                             "type": "number",
                             "required": false,
                             "min": "1",
-                            "max": "10",
-                            "parentKey": "enableQueue",
-                            "parentValue": "true",
-                            "helpKey": "How many requests can run at the same time. Lower values are safer for rate-limited APIs. Default: 8"
+                            "max": "30",
+                            "helpKey": "How many HTTP requests can run at the same time."
+                        },
+                        {
+                            "key": "parallelBatchSize",
+                            "label": "Parallel pagination batch size",
+                            "type": "number",
+                            "required": false,
+                            "min": "1",
+                            "max": "16",
+                            "helpKey": "Max in-flight parallel pages per pagination stream."
                         },
                         {
                             "key": "requestsPerSecond",
@@ -1008,16 +1326,7 @@
                             "required": false,
                             "min": "1",
                             "max": "12",
-                            "parentKey": "enableQueue",
-                            "parentValue": "true",
-                            "helpKey": "Maximum number of requests sent per second. Reduce this if you are getting rate-limit errors. Default: 8"
-                        },
-                        {
-                            "key": "enableRetry",
-                            "label": "Enable retry?",
-                            "type": "toggle",
-                            "required": false,
-                            "helpKey": "Automatically retry requests that fail due to temporary errors (e.g. timeouts or rate limits). Recommended for production use"
+                            "helpKey": "Legacy rate hint: derives the sliding-window cap as requests per second × 10 seconds (max 100)."
                         },
                         {
                             "key": "maxRetries",
@@ -1026,75 +1335,35 @@
                             "required": false,
                             "min": "0",
                             "max": "20",
-                            "parentKey": "enableRetry",
-                            "parentValue": "true",
-                            "helpKey": "How many times to retry a failed request before giving up. Default: 20"
+                            "helpKey": "How many times to retry a failed request before giving up."
                         },
                         {
                             "key": "processingWait",
                             "label": "Processing wait time (seconds)",
                             "type": "number",
-                            "required": true,
-                            "min": "0",
-                            "helpKey": "How often (in seconds) to send a progress signal during long operations to prevent timeouts. Default: 60"
+                            "required": false,
+                            "min": "10",
+                            "max": "180",
+                            "helpKey": "How often (in seconds) to send a progress signal during long operations to prevent timeouts. Must not exceed 180."
                         },
                         {
-                            "key": "retryDelay",
-                            "label": "Retry delay (milliseconds)",
+                            "key": "heartbeatInterval",
+                            "label": "Heartbeat interval (seconds)",
                             "type": "number",
-                            "required": true,
-                            "min": "0",
-                            "helpKey": "Time to wait (in milliseconds) before retrying a failed request. The server may override this with its own recommended wait time. Default: 1000"
-                        },
-                        {
-                            "key": "batchSize",
-                            "label": "Batch size",
-                            "type": "number",
-                            "required": true,
-                            "min": "1",
-                            "max": "250",
-                            "helpKey": "Number of requests to group in each batch. Default: 250"
+                            "required": false,
+                            "min": "5",
+                            "helpKey": "How often (in seconds) the connector emits STATUS and EVENT_SUMMARY lines during long operations."
                         },
                         {
                             "key": "enablePriority",
                             "label": "Enable priority processing?",
                             "type": "toggle",
                             "required": false,
-                            "helpKey": "Process critical operations (like saving data) before less urgent ones (like logging). Recommended for best performance"
+                            "helpKey": "Process critical operations (like saving data) before less urgent ones (like logging)."
                         }
-                    ]
-                },
-                {
-                    "type": "section",
-                    "sectionTitle": "Proxy Settings",
-                    "sectionHelpMessage": "<strong>Delegate processing to external server.</strong><br><br>Run connector logic on your own infrastructure.<br><ul><li><strong>Proxy URL:</strong> External endpoint.</li><li><strong>Proxy password:</strong> Secret for authentication (must match PROXY_PASSWORD env var on proxy).</li></ul>",
-                    "items": [
-                        {
-                            "key": "proxyEnabled",
-                            "label": "Enable proxy mode?",
-                            "type": "toggle",
-                            "required": false,
-                            "helpKey": "Route all processing through your own server instead of running it in the cloud. Use this if you need to run the connector on your own infrastructure"
-                        },
-                        {
-                            "key": "proxyUrl",
-                            "label": "Proxy URL",
-                            "type": "url",
-                            "required": false,
-                            "parentKey": "proxyEnabled",
-                            "parentValue": "true",
-                            "helpKey": "The URL of your proxy server that will handle connector operations"
-                        },
-                        {
-                            "key": "proxyPassword",
-                            "label": "Proxy password",
-                            "type": "secret",
-                            "required": true,
-                            "parentKey": "proxyEnabled",
-                            "parentValue": "true",
-                            "helpKey": "A shared secret used to authenticate with your proxy server. This must match the password configured on the proxy"
-                        }
-                    ]
+                    ],
+                    "docLinkLabel": "Advanced settings reference",
+                    "docLink": "https://fernando-delosrios-sp.github.io/colab-saas-conn-sailpoint-identity-fusion/configuration/advanced/"
                 }
             ]
         }

@@ -1,15 +1,4 @@
-import { Attributes } from '@sailpoint/connector-sdk'
 import { SourceType } from './config'
-
-/** Account representation used in fusion review forms, including optional match score. */
-type Account = {
-    id: string
-    name: string
-    sourceName: string
-    attributes: Attributes
-    /** Similarity scores if this account was matched against an identity */
-    score?: Score
-}
 
 /**
  * Minimal account type for FusionDecision - only includes fields actually used.
@@ -18,6 +7,10 @@ type Account = {
 type FusionDecisionAccount = {
     /** Managed account key: sourceId::nativeIdentity */
     id: string
+    /** ISC platform account id for report/deep links (distinct from {@link id}). */
+    iscAccountId?: string
+    /** Machine account (`Account.isMachine`). Selects the machine-accounts report link. */
+    isMachine?: boolean
     name: string
     sourceName: string
     sourceId?: string
@@ -29,16 +22,6 @@ type User = {
     id: string
     email: string
     name: string
-}
-
-/** Aggregated similarity score with per-attribute breakdown, used in review forms. */
-type Score = {
-    /** Per-attribute score details */
-    attributes: { attribute: string; score: number; threshold: number }[]
-    /** Overall combined score */
-    score: number
-    /** Overall threshold that must be met */
-    threshold: number
 }
 
 /**
@@ -70,9 +53,9 @@ export type FusionDecision = {
     finished: boolean
     /**
      * Set only by the connector when assigning to an existing identity without a review form
-     * (exact attribute match). Drives the `auto` status entitlement and auto-assignment history.
+     * (exact attribute match). Drives the `auto` status entitlement and auto-merge history.
      */
-    automaticAssignment?: boolean
+    automaticMerge?: boolean
     /**
      * Optional URL of the underlying form instance (standalone form).
      * Used to populate reviewer review links without refetching form instances.
@@ -80,11 +63,4 @@ export type FusionDecision = {
     formUrl?: string
     /** Source type of the managed source this decision pertains to. */
     sourceType?: SourceType
-}
-/** Data payload for creating a new fusion review form instance. */
-export type FusionRequest = {
-    title: string
-    recipient: User
-    account: Account
-    candidates: Account[]
 }

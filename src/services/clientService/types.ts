@@ -20,6 +20,26 @@ export interface QueueItem<T = any> {
     maxRetries: number
     createdAt: number
     abortSignal?: AbortSignal
+    label?: string
+    noRetry?: boolean
+    /** When set, gateway failures (504/timeout) use this retry budget instead of `maxRetries`. */
+    gatewayMaxRetries?: number
+}
+
+/**
+ * Serialisable, sanitized view of a queued or active item.
+ * Excludes function references (execute, resolve, reject, abortSignal)
+ * so it is safe for logging, transmission, and external inspection.
+ */
+export interface QueuedItemInfo {
+    id: string
+    priority: QueuePriority
+    label?: string
+    createdAt: number
+    retryCount: number
+    maxRetries: number
+    waitTimeMs: number
+    noRetry?: boolean
 }
 
 /**
@@ -33,6 +53,7 @@ export interface QueueStats {
     averageProcessingTime: number
     queueLength: number
     activeRequests: number
+    rateLimitWaitCount: number
 }
 
 /**
@@ -43,4 +64,46 @@ export interface QueueConfig {
     maxConcurrentRequests: number
     maxRetries: number
     enablePriority: boolean
+    rateLimitWindowMs?: number
+    rateLimitMaxRequests?: number
+}
+
+/** Base policy for `client.call()`. */
+export interface CallPolicy {
+    context?: string
+    priority?: QueuePriority
+    throwOnError?: boolean
+    noRetry?: boolean
+    abortSignal?: AbortSignal
+    /** Called as paginated loads advance; `loaded` is cumulative items for this pagination stream. */
+    onPageProgress?: (loaded: number, total?: number) => void
+    /** When set, gateway failures on this call use this retry budget instead of queue `maxRetries`. */
+    gatewayMaxRetries?: number
+}
+
+interface OffsetPaginate {
+    mode: 'sequential' | 'parallel'
+    baseParams?: Record<string, unknown>
+    limit?: number
+    batchSize?: number
+}
+
+interface SearchAfterPaginate {
+    mode: 'searchAfter'
+    search: Record<string, unknown> & { indices: string[]; query: Record<string, unknown> }
+}
+
+export interface PaginatePolicy extends CallPolicy {
+    paginate: OffsetPaginate | SearchAfterPaginate
+}
+
+export class PaginationError extends Error {
+    constructor(
+        message: string,
+        public readonly itemsCollected: number,
+        cause?: unknown
+    ) {
+        super(message, cause !== undefined ? { cause } : undefined)
+        this.name = 'PaginationError'
+    }
 }

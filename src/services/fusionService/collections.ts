@@ -2,16 +2,11 @@
  * Collection utility functions and async batch processing helpers.
  */
 
-// ============================================================================
-// Map Operations
-// ============================================================================
+import type { FusionConfig } from '../../model/config'
+import { runtimeDefaults } from '../../data/config'
+import type { LogService } from '../logService'
+import { yieldToEventLoop } from '../../utils/yieldToEventLoop'
 
-/**
- * Converts a Map to an Array of its values
- */
-export function mapValuesToArray<K, V>(map: Map<K, V>): V[] {
-    return Array.from(map.values())
-}
 
 // ============================================================================
 // Type Guards
@@ -27,15 +22,6 @@ export function compact<T>(array: (T | null | undefined)[]): T[] {
 // ============================================================================
 // Async / Promise Operations
 // ============================================================================
-
-/**
- * Yields to the event loop so buffered I/O (e.g. pino logger writes to stdout) can drain.
- * The SailPoint SDK logger uses pino with async buffering; during intensive batch processing
- * the event loop stays busy and logs accumulate. A single setImmediate tick allows flushing.
- */
-export function yieldToEventLoop(): Promise<void> {
-    return new Promise((resolve) => setImmediate(resolve))
-}
 
 /**
  * Processes items in batches with a concurrency limit, avoiding unbounded Promise.all.
@@ -68,21 +54,104 @@ export async function promiseAllBatched<T, R>(
 }
 
 /**
- * Processes items in batches without collecting results (fire-and-forget style).
- * Useful when the mapping function has side effects but no meaningful return value.
- *
- * @param items - Array of items to process
- * @param fn - Async function to apply to each item
- * @param batchSize - Maximum number of concurrent promises (default: 50)
+ * Updates operation run progress for heartbeat STATUS lines (no standalone log line).
  */
-export async function forEachBatched<T>(
-    items: T[],
-    fn: (item: T) => Promise<void>,
-    batchSize: number = 50
-): Promise<void> {
-    for (let i = 0; i < items.length; i += batchSize) {
-        const batch = items.slice(i, i + batchSize)
-        await Promise.all(batch.map(fn))
-        await yieldToEventLoop()
+function createBatchProgressUpdater(
+    log: LogService,
+    totalItems: number,
+    progressUnit: string
+): (processed: number, total: number) => void {
+    if (totalItems === 0) return () => {}
+    return (processed: number, total: number) => {
+        log.setProgress(processed, total, progressUnit)
     }
 }
+
+/**
+ * Processes items from an `Iterable<T>` in fixed-size concurrent batches without
+ * collecting results. Unlike {@link promiseAllBatched}, it never materializes the
+ * whole input into a `T[]` and never accumulates a `R[]` result array — it pulls
+ * items straight from the iterator, so peak memory stays flat regardless of
+ * collection size.
+ *
+ * @param iterable - Source to stream items from (e.g. `Map.prototype.values()`)
+ * @param fn - Async function to apply to each item
+ * @param batchSize - Maximum number of concurrent promises (default: 50)
+ * @param onProgress - Optional callback invoked with the cumulative completed count after each batch
+ * @returns Total number of items processed
+ */
+export async function forEachBatched<T>(
+    iterable: Iterable<T>,
+    fn: (item: T) => Promise<void>,
+    batchSize: number = 50,
+    onProgress?: (completed: number) => void
+): Promise<number> {
+    let completed = 0
+    let batch: T[] = []
+    for (const item of iterable) {
+        batch.push(item)
+        if (batch.length >= batchSize) {
+            await Promise.all(batch.map(fn))
+            completed += batch.length
+            onProgress?.(completed)
+            batch = []
+            await yieldToEventLoop()
+        }
+    }
+    if (batch.length > 0) {
+        await Promise.all(batch.map(fn))
+        completed += batch.length
+        onProgress?.(completed)
+    }
+    return completed
+}
+
+// ============================================================================
+// Batch Processing Helpers
+// ============================================================================
+
+/**
+ * Batch processing with config-driven batch sizing and progress logging.
+ * Wraps promiseAllBatched with the configured batch size and an
+ * automatically created progress logger.
+ *
+ * @param progressUnit - Heartbeat progress unit (default: `processed`)
+ */
+export async function batchProcess<T, R>(
+    items: T[],
+    label: string,
+    fn: (item: T) => Promise<R>,
+    config: FusionConfig,
+    log: LogService,
+    batchSize?: number,
+    progressUnit = 'processed'
+): Promise<R[]> {
+    const size = batchSize ?? getFusionParallelBatchSize(config)
+    return promiseAllBatched(items, fn, size, createBatchProgressUpdater(log, items.length, progressUnit))
+}
+
+/** Configured batch size for managed-account processing. */
+export function getManagedAccountsBatchSize(config: FusionConfig): number {
+    return config.managedAccountsBatchSize ?? runtimeDefaults.managedAccountsBatchSize
+}
+
+/** Fusion/identity phases use Promise.all batches with capped concurrency. */
+export function getFusionParallelBatchSize(config: FusionConfig): number {
+    return Math.max(1, Math.min(getManagedAccountsBatchSize(config), 12))
+}
+
+/**
+ * Configured concurrency cap for managed-account identity and deferred scoring.
+ * Defaults to 12 (same as fusion parallel cap) but is independent of
+ * {@link getManagedAccountsBatchSize} batch grouping.
+ */
+export function getScoringMaxConcurrency(config: FusionConfig): number {
+    return Math.max(1, Math.min(config.scoringMaxConcurrency ?? runtimeDefaults.scoringMaxConcurrency, 50))
+}
+
+/** Yield at most this often while draining the managed-account queue. */
+export function getManagedAccountEventLoopYieldEvery(config: FusionConfig): number {
+    return Math.max(1, Math.min(getManagedAccountsBatchSize(config), 25))
+}
+
+

@@ -2,14 +2,14 @@ import { rebuildFusionAccount } from '../rebuildFusionAccount'
 
 describe('rebuildFusionAccount', () => {
     it('fetches managed accounts from fusion attributes and identity links for configured managed sources only', async () => {
-        const fetchManagedAccount = jest.fn().mockResolvedValue(undefined)
-        const processFusionAccount = jest.fn().mockResolvedValue({ nativeIdentity: 'fusion-1' })
-        const getSourceByName = jest.fn((sourceName: string) => {
+        const fetchManagedAccount = vi.fn().mockResolvedValue(undefined)
+        const processFusionAccount = vi.fn().mockResolvedValue({ nativeIdentity: 'fusion-1' })
+        const getSourceByName = vi.fn((sourceName: string) => {
             if (sourceName === 'Source A') return { isManaged: true }
             if (sourceName === 'Source B') return { isManaged: false }
             return undefined
         })
-        const getIdentityById = jest.fn().mockReturnValue({
+        const getIdentityById = vi.fn().mockReturnValue({
             id: 'identity-1',
             accounts: [
                 {
@@ -25,12 +25,17 @@ describe('rebuildFusionAccount', () => {
                     source: { id: 'source-a-id', name: 'Source A' },
                     accountId: 'user-from-identity',
                 },
+                {
+                    id: 'acct-native-only',
+                    source: { id: 'source-a-id', name: 'Source A' },
+                    nativeIdentity: 'user-from-native-identity',
+                },
             ],
         })
 
         const registry = {
             sources: {
-                fetchFusionAccount: jest.fn().mockResolvedValue(undefined),
+                fetchFusionAccount: vi.fn().mockResolvedValue(undefined),
                 fusionAccountsByNativeIdentity: new Map([
                     [
                         'fusion-1',
@@ -45,31 +50,88 @@ describe('rebuildFusionAccount', () => {
                 ]),
                 fetchManagedAccount,
                 getSourceByName,
+                getSourceById: vi.fn().mockReturnValue(undefined),
+                aggregateManagedSource: vi.fn().mockResolvedValue(undefined),
+                config: { cascadeAggregationEnabled: false },
             },
             identities: {
-                fetchIdentityById: jest.fn().mockResolvedValue(undefined),
+                fetchIdentityById: vi.fn().mockResolvedValue(undefined),
                 getIdentityById,
             },
             fusion: {
                 processFusionAccount,
             },
-            log: { warn: jest.fn(), debug: jest.fn(), info: jest.fn(), error: jest.fn() },
+            log: { warn: vi.fn(), debug: vi.fn(), info: vi.fn(), error: vi.fn() },
         } as any
 
-        await rebuildFusionAccount('fusion-1', {} as any, registry)
+        await rebuildFusionAccount('fusion-1', {} as any, {
+            fusion: registry.fusion,
+            identities: registry.identities,
+            sources: registry.sources,
+            log: registry.log,
+        })
 
-        expect(fetchManagedAccount).toHaveBeenCalledTimes(2)
+        expect(fetchManagedAccount).toHaveBeenCalledTimes(3)
         expect(fetchManagedAccount).toHaveBeenCalledWith('source-a-id', 'user-stored')
         expect(fetchManagedAccount).toHaveBeenCalledWith('source-a-id', 'user-from-identity')
+        expect(fetchManagedAccount).toHaveBeenCalledWith('source-a-id', 'user-from-native-identity')
         expect(fetchManagedAccount).not.toHaveBeenCalledWith(expect.anything(), 'acct-other')
     })
 
-    it('calls fetchManagedAccount once per composite key (no separate fetchSourceAccountByNativeIdentity)', async () => {
-        const fetchManagedAccount = jest.fn().mockResolvedValue(undefined)
+    it('fetches managed accounts from missing-accounts attribute', async () => {
+        const fetchManagedAccount = vi.fn().mockResolvedValue(undefined)
+        const processFusionAccount = vi.fn().mockResolvedValue({ nativeIdentity: 'fusion-missing' })
 
         const registry = {
             sources: {
-                fetchFusionAccount: jest.fn().mockResolvedValue(undefined),
+                fetchFusionAccount: vi.fn().mockResolvedValue(undefined),
+                fusionAccountsByNativeIdentity: new Map([
+                    [
+                        'fusion-missing',
+                        {
+                            nativeIdentity: 'fusion-missing',
+                            identityId: 'identity-missing',
+                            attributes: {
+                                accounts: ['source-a::correlated-1'],
+                                'missing-accounts': ['source-a::missing-1'],
+                            },
+                        },
+                    ],
+                ]),
+                fetchManagedAccount,
+                getSourceByName: vi.fn().mockReturnValue(undefined),
+                getSourceById: vi.fn().mockReturnValue(undefined),
+                aggregateManagedSource: vi.fn().mockResolvedValue(undefined),
+                config: { cascadeAggregationEnabled: false },
+            },
+            identities: {
+                fetchIdentityById: vi.fn().mockResolvedValue(undefined),
+                getIdentityById: vi.fn().mockReturnValue({ id: 'identity-missing', accounts: [] }),
+            },
+            fusion: {
+                processFusionAccount,
+            },
+            log: { warn: vi.fn(), debug: vi.fn(), info: vi.fn(), error: vi.fn() },
+        } as any
+
+        await rebuildFusionAccount('fusion-missing', {} as any, {
+            fusion: registry.fusion,
+            identities: registry.identities,
+            sources: registry.sources,
+            log: registry.log,
+        })
+
+        expect(fetchManagedAccount).toHaveBeenCalledTimes(2)
+        expect(fetchManagedAccount).toHaveBeenCalledWith('source-a', 'correlated-1')
+        expect(fetchManagedAccount).toHaveBeenCalledWith('source-a', 'missing-1')
+    })
+
+    it('calls fetchManagedAccount once per composite key (no separate fetchSourceAccountByNativeIdentity)', async () => {
+        const fetchManagedAccount = vi.fn().mockResolvedValue(undefined)
+
+        const registry = {
+            sources: {
+                fetchFusionAccount: vi.fn().mockResolvedValue(undefined),
                 fusionAccountsByNativeIdentity: new Map([
                     [
                         'fusion-2',
@@ -83,31 +145,39 @@ describe('rebuildFusionAccount', () => {
                     ],
                 ]),
                 fetchManagedAccount,
-                getSourceByName: jest.fn(() => ({ isManaged: true })),
+                getSourceByName: vi.fn(() => ({ isManaged: true })),
+                getSourceById: vi.fn().mockReturnValue(undefined),
+                aggregateManagedSource: vi.fn().mockResolvedValue(undefined),
+                config: { cascadeAggregationEnabled: false },
             },
             identities: {
-                fetchIdentityById: jest.fn().mockResolvedValue(undefined),
-                getIdentityById: jest.fn().mockReturnValue({ id: 'identity-2', accounts: [] }),
+                fetchIdentityById: vi.fn().mockResolvedValue(undefined),
+                getIdentityById: vi.fn().mockReturnValue({ id: 'identity-2', accounts: [] }),
             },
             fusion: {
-                processFusionAccount: jest.fn().mockResolvedValue({ nativeIdentity: 'fusion-2' }),
+                processFusionAccount: vi.fn().mockResolvedValue({ nativeIdentity: 'fusion-2' }),
             },
-            log: { warn: jest.fn(), debug: jest.fn(), info: jest.fn(), error: jest.fn() },
+            log: { warn: vi.fn(), debug: vi.fn(), info: vi.fn(), error: vi.fn() },
         } as any
 
-        await rebuildFusionAccount('fusion-2', {} as any, registry)
+        await rebuildFusionAccount('fusion-2', {} as any, {
+            fusion: registry.fusion,
+            identities: registry.identities,
+            sources: registry.sources,
+            log: registry.log,
+        })
 
         expect(fetchManagedAccount).toHaveBeenCalledTimes(1)
         expect(fetchManagedAccount).toHaveBeenCalledWith('source-a', 'native-99')
     })
 
-    it('warns and skips legacy non-composite account references', async () => {
-        const fetchManagedAccount = jest.fn().mockResolvedValue(undefined)
-        const log = { warn: jest.fn(), debug: jest.fn(), info: jest.fn(), error: jest.fn() }
+    it('warns and skips invalid non-composite account references', async () => {
+        const fetchManagedAccount = vi.fn().mockResolvedValue(undefined)
+        const log = { warn: vi.fn(), debug: vi.fn(), info: vi.fn(), error: vi.fn() }
 
         const registry = {
             sources: {
-                fetchFusionAccount: jest.fn().mockResolvedValue(undefined),
+                fetchFusionAccount: vi.fn().mockResolvedValue(undefined),
                 fusionAccountsByNativeIdentity: new Map([
                     [
                         'fusion-3',
@@ -121,113 +191,327 @@ describe('rebuildFusionAccount', () => {
                     ],
                 ]),
                 fetchManagedAccount,
-                getSourceByName: jest.fn(),
+                getSourceByName: vi.fn(),
+                getSourceById: vi.fn().mockReturnValue(undefined),
+                aggregateManagedSource: vi.fn().mockResolvedValue(undefined),
+                config: { cascadeAggregationEnabled: false },
             },
             identities: {
-                fetchIdentityById: jest.fn().mockResolvedValue(undefined),
-                getIdentityById: jest.fn().mockReturnValue({ id: 'identity-3', accounts: [] }),
+                fetchIdentityById: vi.fn().mockResolvedValue(undefined),
+                getIdentityById: vi.fn().mockReturnValue({ id: 'identity-3', accounts: [] }),
             },
             fusion: {
-                processFusionAccount: jest.fn().mockResolvedValue({ nativeIdentity: 'fusion-3' }),
+                processFusionAccount: vi.fn().mockResolvedValue({ nativeIdentity: 'fusion-3' }),
             },
             log,
         } as any
 
-        await rebuildFusionAccount('fusion-3', {} as any, registry)
+        await rebuildFusionAccount('fusion-3', {} as any, {
+            fusion: registry.fusion,
+            identities: registry.identities,
+            sources: registry.sources,
+            log: registry.log,
+        })
 
         expect(log.warn).toHaveBeenCalledWith(
-            expect.stringContaining('Skipping legacy non-composite managed account reference')
+            expect.stringContaining('Skipping invalid managed account key during fusion account rebuild')
         )
         expect(fetchManagedAccount).not.toHaveBeenCalled()
     })
 
-    it('checks identity scope for identity-origin accounts and passes result to processFusionAccount', async () => {
-        const processFusionAccount = jest.fn().mockResolvedValue({ nativeIdentity: 'fusion-scope-1' })
-        const isIdentityInScope = jest.fn().mockResolvedValue(false)
+    it('fetches composite keys and skips invalid keys without failing read', async () => {
+        const fetchManagedAccount = vi.fn().mockResolvedValue(undefined)
+        const log = { warn: vi.fn(), debug: vi.fn(), info: vi.fn(), error: vi.fn() }
+        const processFusionAccount = vi.fn().mockResolvedValue({ nativeIdentity: 'fusion-mixed' })
 
         const registry = {
             sources: {
-                fetchFusionAccount: jest.fn().mockResolvedValue(undefined),
+                fetchFusionAccount: vi.fn().mockResolvedValue(undefined),
                 fusionAccountsByNativeIdentity: new Map([
                     [
-                        'fusion-scope-1',
+                        'fusion-mixed',
                         {
-                            nativeIdentity: 'fusion-scope-1',
-                            identityId: 'identity-1',
+                            nativeIdentity: 'fusion-mixed',
+                            identityId: 'identity-mixed',
+                            attributes: {
+                                accounts: ['legacy-platform-uuid-only', 'source-a::valid-1'],
+                            },
+                        },
+                    ],
+                ]),
+                fetchManagedAccount,
+                getSourceByName: vi.fn(),
+                getSourceById: vi.fn().mockReturnValue(undefined),
+                aggregateManagedSource: vi.fn().mockResolvedValue(undefined),
+                config: { cascadeAggregationEnabled: false },
+            },
+            identities: {
+                fetchIdentityById: vi.fn().mockResolvedValue(undefined),
+                getIdentityById: vi.fn().mockReturnValue({ id: 'identity-mixed', accounts: [] }),
+            },
+            fusion: {
+                processFusionAccount,
+            },
+            log,
+        } as any
+
+        const result = await rebuildFusionAccount('fusion-mixed', {} as any, {
+            fusion: registry.fusion,
+            identities: registry.identities,
+            sources: registry.sources,
+            log: registry.log,
+        })
+
+        expect(result).toEqual({ nativeIdentity: 'fusion-mixed' })
+        expect(fetchManagedAccount).toHaveBeenCalledTimes(1)
+        expect(fetchManagedAccount).toHaveBeenCalledWith('source-a', 'valid-1')
+        expect(log.warn).toHaveBeenCalledWith(
+            expect.stringContaining('Skipping invalid managed account key during fusion account rebuild')
+        )
+    })
+
+    it('triggers cascade aggregation for managed sources when enabled', async () => {
+        const aggregateManagedSource = vi.fn().mockResolvedValue(undefined)
+        const fetchManagedAccount = vi.fn().mockResolvedValue(undefined)
+
+        const registry = {
+            sources: {
+                fetchFusionAccount: vi.fn().mockResolvedValue(undefined),
+                fusionAccountsByNativeIdentity: new Map([
+                    [
+                        'fusion-cascade',
+                        {
+                            nativeIdentity: 'fusion-cascade',
+                            identityId: 'identity-cascade',
+                            attributes: {
+                                accounts: ['source-a::user-1'],
+                            },
+                        },
+                    ],
+                ]),
+                fetchManagedAccount,
+                getSourceByName: vi.fn().mockReturnValue(undefined),
+                getSourceById: vi.fn().mockReturnValue({ isManaged: true, name: 'Source A' }),
+                aggregateManagedSource,
+                config: { cascadeAggregationEnabled: true },
+                get isCascadeAggregationEnabled() {
+                    return this.config.cascadeAggregationEnabled ?? false
+                },
+            },
+            identities: {
+                fetchIdentityById: vi.fn().mockResolvedValue(undefined),
+                getIdentityById: vi.fn().mockReturnValue({ id: 'identity-cascade', accounts: [] }),
+            },
+            fusion: {
+                processFusionAccount: vi.fn().mockResolvedValue({ nativeIdentity: 'fusion-cascade' }),
+            },
+            log: { warn: vi.fn(), debug: vi.fn(), info: vi.fn(), error: vi.fn() },
+        } as any
+
+        await rebuildFusionAccount(
+            'fusion-cascade',
+            {} as any,
+            {
+                fusion: registry.fusion,
+                identities: registry.identities,
+                sources: registry.sources,
+                log: registry.log,
+            },
+            true
+        )
+
+        expect(aggregateManagedSource).toHaveBeenCalledWith('source-a', false)
+        expect(fetchManagedAccount).toHaveBeenCalledWith('source-a', 'user-1')
+    })
+
+    it('passes origin identity scope to processFusionAccount for identity-origin accounts', async () => {
+        const processFusionAccount = vi.fn().mockResolvedValue({ nativeIdentity: 'fusion-origin' })
+        const resolveOriginIdentityInScope = vi.fn().mockResolvedValue(true)
+        const hydratedIdentity = { id: 'identity-origin', accounts: [] }
+
+        const registry = {
+            sources: {
+                fetchFusionAccount: vi.fn().mockResolvedValue(undefined),
+                fusionAccountsByNativeIdentity: new Map([
+                    [
+                        'fusion-origin',
+                        {
+                            nativeIdentity: 'fusion-origin',
+                            identityId: 'identity-origin',
                             attributes: {
                                 originSource: 'Identities',
-                                originAccount: 'identity-1',
-                                accounts: [],
                             },
                         },
                     ],
                 ]),
-                fetchManagedAccount: jest.fn().mockResolvedValue(undefined),
-                getSourceByName: jest.fn(),
+                fetchManagedAccount: vi.fn().mockResolvedValue(undefined),
+                getSourceByName: vi.fn().mockReturnValue(undefined),
+                getSourceById: vi.fn().mockReturnValue(undefined),
+                aggregateManagedSource: vi.fn().mockResolvedValue(undefined),
+                config: { cascadeAggregationEnabled: false },
             },
             identities: {
-                fetchIdentityById: jest.fn().mockResolvedValue(undefined),
-                getIdentityById: jest.fn().mockReturnValue({ id: 'identity-1', accounts: [] }),
-                isIdentityInScope,
+                fetchIdentityById: vi.fn().mockResolvedValue(hydratedIdentity),
+                getIdentityById: vi.fn().mockReturnValue(hydratedIdentity),
+                resolveOriginIdentityInScope,
             },
             fusion: {
                 processFusionAccount,
             },
-            log: { warn: jest.fn(), debug: jest.fn(), info: jest.fn(), error: jest.fn() },
+            log: { warn: vi.fn(), debug: vi.fn(), info: vi.fn(), error: vi.fn() },
         } as any
 
-        await rebuildFusionAccount('fusion-scope-1', {} as any, registry)
+        await rebuildFusionAccount('fusion-origin', {} as any, {
+            fusion: registry.fusion,
+            identities: registry.identities,
+            sources: registry.sources,
+            log: registry.log,
+        })
 
-        expect(isIdentityInScope).toHaveBeenCalledWith('identity-1')
+        expect(resolveOriginIdentityInScope).toHaveBeenCalledWith('identity-origin', hydratedIdentity)
         expect(processFusionAccount).toHaveBeenCalledWith(
-            expect.anything(),
-            expect.anything(),
-            false
+            registry.sources.fusionAccountsByNativeIdentity.get('fusion-origin'),
+            {},
+            true
         )
     })
 
-    it('does not check identity scope for managed-origin accounts', async () => {
-        const processFusionAccount = jest.fn().mockResolvedValue({ nativeIdentity: 'fusion-managed-origin-1' })
-        const isIdentityInScope = jest.fn().mockResolvedValue(false)
+    it('does not call resolveOriginIdentityInScope for managed-origin accounts', async () => {
+        const processFusionAccount = vi.fn().mockResolvedValue({ nativeIdentity: 'fusion-managed' })
+        const resolveOriginIdentityInScope = vi.fn()
+
+        const account = {
+            nativeIdentity: 'fusion-managed',
+            identityId: 'identity-managed',
+            attributes: {
+                originSource: 'HR Source',
+            },
+        }
 
         const registry = {
             sources: {
-                fetchFusionAccount: jest.fn().mockResolvedValue(undefined),
-                fusionAccountsByNativeIdentity: new Map([
-                    [
-                        'fusion-managed-origin-1',
-                        {
-                            nativeIdentity: 'fusion-managed-origin-1',
-                            identityId: 'identity-1',
-                            attributes: {
-                                originSource: 'Source A',
-                                originAccount: 'source-a-id::native-1',
-                                accounts: [],
-                            },
-                        },
-                    ],
-                ]),
-                fetchManagedAccount: jest.fn().mockResolvedValue(undefined),
-                getSourceByName: jest.fn(),
+                fetchFusionAccount: vi.fn().mockResolvedValue(undefined),
+                fusionAccountsByNativeIdentity: new Map([['fusion-managed', account]]),
+                fetchManagedAccount: vi.fn().mockResolvedValue(undefined),
+                getSourceByName: vi.fn().mockReturnValue(undefined),
+                getSourceById: vi.fn().mockReturnValue(undefined),
+                aggregateManagedSource: vi.fn().mockResolvedValue(undefined),
+                config: { cascadeAggregationEnabled: false },
             },
             identities: {
-                fetchIdentityById: jest.fn().mockResolvedValue(undefined),
-                getIdentityById: jest.fn().mockReturnValue({ id: 'identity-1', accounts: [] }),
-                isIdentityInScope,
+                fetchIdentityById: vi.fn().mockResolvedValue(undefined),
+                getIdentityById: vi.fn().mockReturnValue({ id: 'identity-managed', accounts: [] }),
+                resolveOriginIdentityInScope,
             },
             fusion: {
                 processFusionAccount,
             },
-            log: { warn: jest.fn(), debug: jest.fn(), info: jest.fn(), error: jest.fn() },
+            log: { warn: vi.fn(), debug: vi.fn(), info: vi.fn(), error: vi.fn() },
         } as any
 
-        await rebuildFusionAccount('fusion-managed-origin-1', {} as any, registry)
+        await rebuildFusionAccount('fusion-managed', {} as any, {
+            fusion: registry.fusion,
+            identities: registry.identities,
+            sources: registry.sources,
+            log: registry.log,
+        })
 
-        expect(isIdentityInScope).not.toHaveBeenCalled()
+        expect(resolveOriginIdentityInScope).not.toHaveBeenCalled()
+        expect(processFusionAccount).toHaveBeenCalledWith(account, {}, undefined)
+    })
+
+    it('checks scope for baseline-only identity-origin accounts during rebuild', async () => {
+        const processFusionAccount = vi.fn().mockResolvedValue({ nativeIdentity: 'fusion-baseline' })
+        const resolveOriginIdentityInScope = vi.fn().mockResolvedValue(true)
+
+        const registry = {
+            sources: {
+                fetchFusionAccount: vi.fn().mockResolvedValue(undefined),
+                fusionAccountsByNativeIdentity: new Map([
+                    [
+                        'fusion-baseline',
+                        {
+                            nativeIdentity: 'fusion-baseline',
+                            identityId: 'identity-baseline',
+                            attributes: {
+                                originAccount: 'identity-baseline',
+                                statuses: ['baseline'],
+                            },
+                        },
+                    ],
+                ]),
+                fetchManagedAccount: vi.fn().mockResolvedValue(undefined),
+                getSourceByName: vi.fn().mockReturnValue(undefined),
+                getSourceById: vi.fn().mockReturnValue(undefined),
+                aggregateManagedSource: vi.fn().mockResolvedValue(undefined),
+                config: { cascadeAggregationEnabled: false },
+            },
+            identities: {
+                fetchIdentityById: vi.fn().mockResolvedValue({ id: 'identity-baseline', accounts: [] }),
+                getIdentityById: vi.fn().mockReturnValue({ id: 'identity-baseline', accounts: [] }),
+                resolveOriginIdentityInScope,
+            },
+            fusion: {
+                processFusionAccount,
+            },
+            log: { warn: vi.fn(), debug: vi.fn(), info: vi.fn(), error: vi.fn() },
+        } as any
+
+        await rebuildFusionAccount('fusion-baseline', {} as any, {
+            fusion: registry.fusion,
+            identities: registry.identities,
+            sources: registry.sources,
+            log: registry.log,
+        })
+
+        expect(resolveOriginIdentityInScope).toHaveBeenCalledWith(
+            'identity-baseline',
+            { id: 'identity-baseline', accounts: [] }
+        )
         expect(processFusionAccount).toHaveBeenCalledWith(
-            expect.anything(),
-            expect.anything(),
-            undefined
+            registry.sources.fusionAccountsByNativeIdentity.get('fusion-baseline'),
+            {},
+            true
         )
     })
+
+    it('returns undefined when the fusion account is not found', async () => {
+        const fetchFusionAccount = vi.fn().mockResolvedValue(undefined)
+        const processFusionAccount = vi.fn()
+
+        const registry = {
+            sources: {
+                fetchFusionAccount,
+                fusionAccountsByNativeIdentity: undefined,
+                fetchManagedAccount: vi.fn(),
+                getSourceByName: vi.fn(),
+                getSourceById: vi.fn(),
+                aggregateManagedSource: vi.fn(),
+                config: { cascadeAggregationEnabled: false },
+            },
+            identities: {
+                fetchIdentityById: vi.fn(),
+                getIdentityById: vi.fn(),
+            },
+            fusion: {
+                processFusionAccount,
+            },
+            log: { warn: vi.fn(), debug: vi.fn(), info: vi.fn(), error: vi.fn() },
+        } as any
+
+        const result = await rebuildFusionAccount('missing-fusion', {} as any, {
+            fusion: registry.fusion,
+            identities: registry.identities,
+            sources: registry.sources,
+            log: registry.log,
+        })
+
+        expect(fetchFusionAccount).toHaveBeenCalledWith('missing-fusion', false)
+        expect(result).toBeUndefined()
+        expect(processFusionAccount).not.toHaveBeenCalled()
+    })
 })
+
+
+
+
