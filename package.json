@@ -47,7 +47,7 @@
     "private": true,
     "dependencies": {
         "@sailpoint/connector-sdk": "1.2.7",
-        "axios": "^1.15.2",
+        "axios": "^1.23.0",
         "axios-retry": "^4.5.0",
         "double-metaphone": "^2.0.1",
         "handlebars": "^4.7.9",
